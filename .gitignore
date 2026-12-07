@@ -1,0 +1,44 @@
+# Build & CMake artifacts
+build/
+build-*/
+_deps/
+compile_commands.json
+
+# Python virtual environments & caches
+.venv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Documentation & Knowledge Graph build artifacts
+docs/_build/
+docs/_doxygen/
+docs/_generated/
+docs/architecture/
+kg/builds/
+kg/current
+kg/generations/
+
+# Test reports & local reference overrides
+reports/
+refs_cache/
+tests/external_refs.local.toml
+
+# Compiled binaries
+*.o
+*.a
+*.dylib
+*.so
+*.exe
+.DS_Store
+docs/tutorials/work/
+docs/tutorials/.ipynb_checkpoints/
+*.egg-info/
+examples/*/*.json
+examples/*/*.FA
+examples/*/*.EIG
+examples/*/*.XV
+examples/*/*.bands
+examples/*/*.out

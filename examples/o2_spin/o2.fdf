@@ -1,0 +1,27 @@
+# Oxygen molecule in its triplet ground state: collinear spin polarisation,
+# starting from a moment of +1 mu_B on each atom. The bond length is the experimental 1.208 A;
+# with the DZP basis the minimum is at 1.27 A, hence forces of ~4 eV/Ang (tutorials 5 and 8).
+
+SystemName   Oxygen molecule, triplet
+SystemLabel  o2
+
+%block ChemicalSpeciesLabel
+  1  8  O
+%endblock ChemicalSpeciesLabel
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  0.000  0.000  0.000  1
+  0.000  0.000  1.208  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+XC.Functional  GGA
+XC.Authors     PBE
+PAO.BasisSize  DZP
+ElectronicTemperature  0 K
+
+Spin  polarized
+%block DM.InitSpin
+  1  +
+  2  +
+%endblock DM.InitSpin

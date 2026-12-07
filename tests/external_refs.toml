@@ -1,0 +1,19 @@
+# External reference resources for cross-code verification.
+#
+# Every key is empty here because locations are machine-specific. Override per machine in
+# tests/external_refs.local.toml (git-ignored, same [refs] table), or via environment variables
+# SIESTA_KOKKOS_<KEY_UPPER> (e.g. SIESTA_KOKKOS_SIESTA_BIN=/path/to/siesta).
+
+[refs]
+# Standard SIESTA executable (5.4.x).
+siesta_bin = ""
+# SIESTA built from siesta_spglib_full_impl.
+siesta_sym_bin = ""
+# SIESTA built from pr_mgga.
+siesta_mgga_bin = ""
+# jsiesta progressive KG database (kg/current/docs_kg.db).
+jsiesta_kg_db = ""
+# SQLite documentation index of a SIESTA source tree (docs.db).
+siesta_doc_index = ""
+# Optional frozen PySCF reference cache override.
+pyscf_ref_cache = ""

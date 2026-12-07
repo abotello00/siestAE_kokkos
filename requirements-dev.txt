@@ -1,0 +1,18 @@
+numpy>=2.0
+scipy>=1.13
+spglib>=2.5
+pytest>=8.0
+ruff>=0.9
+mypy>=1.14
+Sphinx>=8.0
+sphinx-immaterial>=0.13
+mcp>=1.2
+dftd3>=1.7
+pyscf>=2.6
+# Documentation notebooks and tutorials (myst-nb renders them, jupytext + nbclient execute them)
+myst-nb>=1.1
+myst-parser>=3
+jupytext>=1.16
+nbclient>=0.10
+ipykernel>=6.29
+matplotlib>=3.8

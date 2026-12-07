@@ -1,0 +1,37 @@
+# Ferromagnetic bcc iron: collinear spin, PBE, DZP, shifted 8x8x8 k-points, 1000 K smearing.
+
+SystemName   bcc iron, ferromagnetic
+SystemLabel  fe
+
+%block ChemicalSpeciesLabel
+  1  26  Fe
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant  2.83 Ang
+%block LatticeVectors
+ -0.5  0.5  0.5
+  0.5 -0.5  0.5
+  0.5  0.5 -0.5
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat  Fractional
+%block AtomicCoordinatesAndAtomicSpecies
+  0.0  0.0  0.0  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+XC.Functional  GGA
+XC.Authors     PBE
+PAO.BasisSize  DZP
+# PAO.EnergyShift defaults to 5 mHa for d-block metals (0.02 eV for main-group elements)
+ElectronicTemperature  1000 K
+
+%block kgrid.MonkhorstPack
+  8  0  0  0.5
+  0  8  0  0.5
+  0  0  8  0.5
+%endblock kgrid.MonkhorstPack
+
+Spin  polarized
+%block DM.InitSpin
+  1  2.5
+%endblock DM.InitSpin

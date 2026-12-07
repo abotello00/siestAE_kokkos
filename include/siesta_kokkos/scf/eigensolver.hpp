@@ -1,0 +1,325 @@
+/**
+ * @file eigensolver.hpp
+ * @brief Generalized Hermitian eigensolver, Bloch k-point assembly, and Fermi-Dirac density
+ * matrices (D-005).
+ *
+ * @par Theory
+ * Solves the generalized Kohn-Sham eigenproblem at each reciprocal-space wavevector
+ * \f$\mathbf{k}\f$:
+ * \f[
+ * H^{(s)}(\mathbf{k}) C^{(s)}(\mathbf{k}) = S(\mathbf{k}) C^{(s)}(\mathbf{k})
+ * \varepsilon^{(s)}(\mathbf{k}),
+ * \f]
+ * where \f$M(\mathbf{k})_{\mu\nu} = \sum_{\mathbf{T}} e^{+i 2\pi \mathbf{k}\cdot\mathbf{T}}
+ * M_{\mu\nu}(\mathbf{T})\f$. Cholesky factorization \f$S(\mathbf{k}) = L(\mathbf{k})
+ * L(\mathbf{k})^\dagger\f$ (or Lowdin \f$S(\mathbf{k})^{-1/2}\f$ fallback) is performed once per
+ * geometry, dispatching real symmetric BLAS/LAPACK (`dsyevd_`) whenever \f$2\mathbf{k} \in
+ * \mathbb{Z}^3\f$ and complex Hermitian (`zheevd_`) otherwise. Fermi-Dirac occupations
+ * \f$f(\varepsilon; \mu, T_e)\f$ yield the sparse density matrix \f$D\f$, energy-density matrix
+ * \f$E\f$, band energy \f$E_{\text{bs}} = \mathrm{Tr}[D H]\f$, and electronic entropy
+ * \f$-T S_{\text{el}}\f$.
+ *
+ * @par Algorithm
+ * Precomputes \f$L(\mathbf{k})\f$ once in \c prepare(), transforms \f$H'(\mathbf{k}) = L^{-1} H
+ * L^{-\dagger}\f$ via \c dtrsm_ / \c ztrsm_, solves eigenvalues, determines \f$\mu\f$ via
+ * safeguarded bisection, and folds Bloch density matrices back onto \c core::SparsePattern.
+ *
+ * @par Invariants
+ * - Real symmetric path used automatically when \f$2\mathbf{k} \in \mathbb{Z}^3\f$.
+ * - \f$\mathrm{Tr}[D S] = N_e\f$ and \f$\mathrm{Tr}[D H] = \mathrm{Tr}[E S] = E_{\text{bs}}\f$.
+ *
+ * @par SIESTA/AE Mapping
+ * Replaces SIESTA \c diagg.F / \c diagk.F and mirrors \c jax_siesta.scf.eigensolver.
+ */
+
+#pragma once
+
+#include "siesta_kokkos/core/concepts.hpp"
+#include "siesta_kokkos/core/types.hpp"
+
+#include <algorithm>
+#include <array>
+#include <complex>
+#include <vector>
+
+namespace siesta_kokkos::scf {
+
+/**
+ * @brief Reciprocal-space k-point sampling grid in fractional reciprocal coordinates.
+ *
+ * @par Theory
+ * Represents Bloch wavevectors \f$\mathbf{k}_\alpha \in [-0.5, 0.5)^3\f$ with normalized
+ * quadrature weights summing to \f$\sum_\alpha w_\alpha = 1\f$.
+ *
+ * @par Algorithm
+ * Constructed by \c make_kpoint_grid() for molecules (\f$\Gamma\f$-only) or periodic crystals.
+ *
+ * @par Invariants
+ * - \c k_frac.size() == \c weights.size() >= 1.
+ *
+ * @par SIESTA/AE Mapping
+ * Equivalent to SIESTA \c kpoint_grid.F90.
+ */
+struct KPointGrid {
+    /// Fractional k-points along reciprocal lattice vectors.
+    std::vector<std::array<double, 3>> k_frac;
+    /// Normalized Brillouin-zone integration weights summing to 1.0.
+    std::vector<double> weights;
+};
+
+/**
+ * @brief Construct a uniform reciprocal-space k-point mesh for molecular or periodic structures.
+ *
+ * @par Theory
+ * Generates Gamma-centered (\f$(i + s)/N\f$) or standard Monkhorst-Pack (\f$(2i - N + 1)/(2N) +
+ * s/N\f$) grids wrapped into \f$[-0.5, 0.5)^3\f$ along periodic axes; non-periodic structures
+ * always return single \f$\Gamma\f$-point `(0, 0, 0)` with weight `1.0`.
+ *
+ * @par Algorithm
+ * Loops over requested mesh counts along axes where \c structure.pbc[a] is true.
+ *
+ * @param structure Validated geometry.
+ * @param mesh Grid subdivisions `[nk1, nk2, nk3]`.
+ * @param shift Fractional origin shift `[s1, s2, s3]`.
+ * @param gamma_centered If true (default), includes Gamma when shifts are zero (matching PySCF
+ *        `make_kpts`).
+ * @return Populated \c KPointGrid.
+ *
+ * @par Invariants
+ * - Weights sum to 1.0 to machine precision.
+ *
+ * @par SIESTA/AE Mapping
+ * Replaces SIESTA Monkhorst-Pack grid generator.
+ */
+[[nodiscard]] KPointGrid make_kpoint_grid(const core::Structure& structure,
+                                          std::array<int, 3> mesh = {1, 1, 1},
+                                          std::array<double, 3> shift = {0.0, 0.0, 0.0},
+                                          bool gamma_centered = true);
+
+/**
+ * @brief Output of generalized Kohn-Sham diagonalization and Fermi-Dirac occupation assembly.
+ *
+ * @par Theory
+ * Bundles the chemical potential \f$\mu\f$, band energy \f$\mathrm{Tr}[D H]\f$, entropy
+ * \f$-T S_{\text{el}}\f$, sparse density matrix \f$D\f$, energy-density matrix \f$E\f$,
+ * and Mulliken atomic populations/moments.
+ *
+ * @par Algorithm
+ * Returned by \c LapackEigenSolver::solve().
+ *
+ * @par Invariants
+ * - \c dm_sparse.size() == \c edm_sparse.size() == \c nspin * pattern.nnz.
+ *
+ * @par SIESTA/AE Mapping
+ * Combines outputs of SIESTA \c diagk and \c fermid.
+ */
+struct EigenSolveResult {
+    /// Chemical potential (Fermi energy) in Hartree.
+    double fermi_energy_ha = 0.0;
+    /// Band-structure energy \f$\mathrm{Tr}[D H]\f$ in Hartree.
+    double band_energy_ha = 0.0;
+    /// Electronic entropy free-energy term \f$-T S_{\text{el}} \le 0\f$ in Hartree.
+    double entropy_ha = 0.0;
+    /// Integrated electron count \f$\sum w_k f\f$.
+    double total_electrons = 0.0;
+    /// Sparse real-space density matrix \f$D\f$ of length \c nspin * pattern.nnz.
+    std::vector<double> dm_sparse;
+    /// Sparse real-space energy-density matrix \f$E\f$ of length \c nspin * pattern.nnz.
+    std::vector<double> edm_sparse;
+    /// Per-atom Mulliken gross electron populations (length \c n_atoms).
+    std::vector<double> mulliken_charges;
+    /// Per-atom Mulliken spin moments \f$(0, 0, q_\uparrow - q_\downarrow)\f$ (length \c n_atoms).
+    std::vector<std::array<double, 3>> magnetic_moments;
+    /// Sorted Kohn-Sham eigenvalues ordered `[spin][k][orb]` in Hartree.
+    std::vector<double> eigenvalues;
+};
+
+/**
+ * @brief Cached per-k-point overlap factorization for repeated SCF Hamiltonian solves.
+ *
+ * @par Theory
+ * Stores either Cholesky factor \f$L(\mathbf{k})\f$ (\f$S = L L^\dagger\f$) or Lowdin factor
+ * \f$X(\mathbf{k}) = S(\mathbf{k})^{-1/2}\f$, precomputed once per atomic geometry.
+ *
+ * @par Algorithm
+ * Uses real buffers when \c is_real_k is true (\f$2\mathbf{k} \in \mathbb{Z}^3\f$) and complex
+ * buffers otherwise.
+ *
+ * @par Invariants
+ * - Either `chol_real` / `lowdin_real` (if `is_real_k`) or `chol_cplx` / `lowdin_cplx` is sized
+ *   `n_orb * n_orb`.
+ *
+ * @par SIESTA/AE Mapping
+ * Eliminates repeated \f$S(\mathbf{k})\f$ factorizations (jsiesta D-032/D-033).
+ */
+struct PreparedKOverlap {
+    /// Fractional reciprocal wavevector.
+    std::array<double, 3> k_frac = {0.0, 0.0, 0.0};
+    /// Brillouin-zone quadrature weight.
+    double weight = 1.0;
+    /// True when \f$2\mathbf{k} \in \mathbb{Z}^3\f$ so Bloch matrices are real symmetric.
+    bool is_real_k = true;
+    /// True if Cholesky succeeded; false when Lowdin \f$S^{-1/2}\f$ fallback is active.
+    bool use_cholesky = true;
+    /// Reciprocal condition number of \f$S(\mathbf{k})\f$: LAPACK 1-norm estimate after Cholesky
+    /// (\c dpocon_ / \c zpocon_), exact \f$\lambda_{\min}/\lambda_{\max}\f$ in the Lowdin fallback.
+    double s_rcond = 1.0;
+    /// Cached real column-major Cholesky factor \f$L\f$ (if \c is_real_k and \c use_cholesky).
+    std::vector<double> chol_real;
+    /// Cached real column-major Lowdin matrix \f$S^{-1/2}\f$ (if \c is_real_k and \c
+    /// !use_cholesky).
+    std::vector<double> lowdin_real;
+    /// Cached complex column-major Cholesky factor \f$L\f$ (if \c !is_real_k and \c use_cholesky).
+    std::vector<std::complex<double>> chol_cplx;
+    /// Cached complex column-major Lowdin matrix \f$S^{-1/2}\f$ (if \c !is_real_k and \c
+    /// !use_cholesky).
+    std::vector<std::complex<double>> lowdin_cplx;
+    /// Frozen core (A7): \f$S_{cc}^{-1}\f$ (\f$n_c \times n_c\f$) and
+    /// \f$Z = S_{cc}^{-1} S_{cv}\f$ (\f$n_c \times n_v\f$), real or complex as \c is_real_k; the
+    /// Cholesky factor in \c chol_real / \c chol_cplx is then that of the reduced valence overlap
+    /// \f$\tilde S = S_{vv} - S_{vc} Z\f$ (\f$n_v \times n_v\f$).
+    std::vector<double> fc_sinv_real;
+    /// See \c fc_sinv_real.
+    std::vector<double> fc_z_real;
+    /// See \c fc_sinv_real.
+    std::vector<std::complex<double>> fc_sinv_cplx;
+    /// See \c fc_sinv_real.
+    std::vector<std::complex<double>> fc_z_cplx;
+};
+
+/**
+ * @brief OpenBLAS/LAPACK generalized Hermitian eigensolver implementing \c core::IEigenSolver.
+ *
+ * @par Theory
+ * Performs once-per-geometry \f$S(\mathbf{k})\f$ orthogonalization factor caching followed by
+ * repeated orthogonalized \c dsyevd_ / \c zheevd_ diagonalizations per SCF step.
+ *
+ * @par Algorithm
+ * Call \c prepare() whenever geometry or overlap changes, then \c solve() on each SCF iteration.
+ *
+ * Frozen core (OPEN_ISSUES A7; orbitals flagged in \c BasisData::is_frozen_orb): the span of the
+ * frozen core orbitals \f$\{\chi_c\}\f$ is kept fully occupied and the valence states are
+ * solved in its orthogonal complement. With \f$Q = (I_v;\,-Z)\f$, \f$Z = S_{cc}^{-1}S_{cv}\f$,
+ * the valence problem is \f$Q^\dagger H Q\,x = \varepsilon\,Q^\dagger S Q\,x\f$ and the states
+ * \f$c = Qx\f$ satisfy \f$S_{c\cdot}\,c = 0\f$ exactly. The density matrix is
+ * \f$D = D_c + D_v\f$ with \f$D_c = S_{cc}^{-1}\f$ (one electron per spin and core orbital), so
+ * the energy is the all-electron functional at a constrained density and is never below the
+ * all-electron energy in the same basis. The energy-density matrix for forces and stress is
+ * \f$E = D_c H D_c + D_c H D_v + D_v H D_c + \sum_m f_m \varepsilon_m c_m c_m^\dagger\f$
+ * (envelope theorem with the core coefficients held fixed).
+ *
+ * @par Invariants
+ * - \c backend_name() returns `"openblas_lapack"`.
+ * - Satisfies \c core::EigenSolver concept.
+ *
+ * @par SIESTA/AE Mapping
+ * Implements SIESTA generalized KS solver + jsiesta real Gamma/zone-boundary optimization.
+ */
+class LapackEigenSolver : public core::IEigenSolver {
+public:
+    /// Return active linear-algebra backend identifier.
+    [[nodiscard]] std::string backend_name() const override;
+
+    /**
+     * @brief Precompute Bloch overlap factors \f$L(\mathbf{k})\f$ for the current geometry.
+     *
+     * @par Theory
+     * Assembles \f$S(\mathbf{k}) = \sum_{\mathbf{T}} e^{+i2\pi\mathbf{k}\cdot\mathbf{T}}
+     * S(\mathbf{T})\f$ and computes Cholesky/Lowdin factors once per geometry.
+     *
+     * @par Algorithm
+     * Attempts \c dpotrf_ / \c zpotrf_, falling back cleanly to eigendecomposed \f$S^{-1/2}\f$
+     * when minimum eigenvalue falls below Cholesky threshold.
+     *
+     * @param structure Validated unit-cell geometry.
+     * @param basis Validated orbital basis metadata.
+     * @param pattern Validated CSR sparsity pattern.
+     * @param s_sparse Sparse overlap matrix of length \c pattern.nnz.
+     * @param kgrid Reciprocal-space quadrature grid.
+     *
+     * @par Invariants
+     * - Throws \c std::runtime_error if \f$S(\mathbf{k})\f$ is singular (\f$\lambda_{\min} \le
+     *   10^{-12}\f$).
+     *
+     * @par SIESTA/AE Mapping
+     * Equivalent to one-time overlap factorization in jsiesta D-032.
+     */
+    void prepare(const core::Structure& structure, const core::BasisData& basis,
+                 const core::SparsePattern& pattern, const std::vector<double>& s_sparse,
+                 const KPointGrid& kgrid);
+
+    /**
+     * @brief Solve \f$H(\mathbf{k}) C = S(\mathbf{k}) C \varepsilon\f$ and build sparse \f$D, E\f$.
+     *
+     * @par Theory
+     * Solves per spin and k-point, finds Fermi level \f$\mu\f$ for \p n_electrons at electronic
+     * temperature \p temp_k, and constructs sparse density and energy-density matrices plus
+     * Mulliken populations.
+     *
+     * @par Algorithm
+     * Uses real arithmetic at half-integer k-points (`dsyevd_`), complex Hermitian (`zheevd_`)
+     * otherwise, and safeguarded Fermi-Dirac bisection.
+     *
+     * @param h_sparse Sparse real-space Hamiltonian of length \c nspin * pattern.nnz.
+     * @param nspin Spin channels (`1` unpolarized or `2` collinear).
+     * @param n_electrons Target total electron count (frozen core electrons included; they occupy
+     *        the frozen core span and the rest fill the valence states).
+     * @param temp_k Electronic Fermi-Dirac smearing temperature (Kelvin).
+     * @return Populated \c EigenSolveResult.
+     *
+     * @par Invariants
+     * - Throws if \c prepare() has not been called or sizes mismatch.
+     *
+     * @par SIESTA/AE Mapping
+     * Replaces SIESTA \c diagk + \c fermid + \c dm_construct.
+     */
+    [[nodiscard]] EigenSolveResult solve(const std::vector<double>& h_sparse, int nspin,
+                                         double n_electrons, double temp_k) const;
+
+    /// Smallest reciprocal condition number of \f$S(\mathbf{k})\f$ over the prepared k-points
+    /// (OPEN_ISSUES A11: near-linear dependence of large bases); 1 before \c prepare().
+    [[nodiscard]] double min_overlap_rcond() const noexcept {
+        double r = 1.0;
+        for (const auto& pk : prepared_) {
+            r = std::min(r, pk.s_rcond);
+        }
+        return r;
+    }
+
+    /// Number of frozen core orbitals per cell (0 without frozen core).
+    [[nodiscard]] int n_frozen_orbitals() const noexcept {
+        return static_cast<int>(core_idx_.size());
+    }
+
+    /// Number of prepared k-points that fell back from Cholesky to Lowdin \f$S^{-1/2}\f$.
+    [[nodiscard]] int n_lowdin_fallbacks() const noexcept {
+        int n = 0;
+        for (const auto& pk : prepared_) {
+            n += pk.use_cholesky ? 0 : 1;
+        }
+        return n;
+    }
+
+    /// Return read-only access to cached per-k-point overlap factors.
+    [[nodiscard]] const std::vector<PreparedKOverlap>& prepared_overlaps() const noexcept {
+        return prepared_;
+    }
+
+private:
+    bool is_prepared_ = false;
+    core::Structure structure_;
+    core::BasisData basis_;
+    core::SparsePattern pattern_;
+    /// Index into \c shifts_ of each CSR edge's lattice translation; Bloch phases are evaluated
+    /// once per distinct translation instead of once per matrix element (D-022).
+    std::vector<int> edge_shift_;
+    /// Distinct lattice translations of \c pattern_.
+    std::vector<std::array<int, 3>> shifts_;
+    std::vector<double> s_sparse_;
+    std::vector<PreparedKOverlap> prepared_;
+    /// Frozen core: valence and frozen core orbital indices (both empty without frozen core).
+    std::vector<int> val_idx_;
+    std::vector<int> core_idx_;
+};
+
+} // namespace siesta_kokkos::scf

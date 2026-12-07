@@ -1,0 +1,20 @@
+# Xenon atom with two-component ZORA and spin-orbit coupling (Spin spin-orbit).
+# The 5p level splits into 5p1/2 and 5p3/2 and the 4d level into 4d3/2 and 4d5/2.
+
+SystemName   Xenon atom, spin-orbit
+SystemLabel  xe
+
+%block ChemicalSpeciesLabel
+  1  54  Xe
+%endblock ChemicalSpeciesLabel
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  0.0  0.0  0.0  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+XC.Functional  GGA
+XC.Authors     PBE
+PAO.BasisSize  SZ
+ElectronicTemperature  0 K
+Spin  spin-orbit

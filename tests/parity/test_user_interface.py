@@ -1,0 +1,284 @@
+"""User interface: ``.fdf`` reader, ``Calculation``/``Results`` units, the ``siesta-kokkos`` command.
+
+Theory:
+    The Python layer only translates; it must reproduce the engine's numbers exactly in converted units and read
+    SIESTA-style inputs the way SIESTA does (unit handling, label normalisation, fractional coordinates,
+    ``BandLines`` scales).
+
+Algorithm:
+    Parser tests run without the engine; run tests compare ``Calculation.run`` with a direct engine run on the
+    same ``case.json`` and check unit conversions, file writers and exit codes on a small Si cell.
+
+Invariants:
+    - All tests are ``self_consistent_only`` (no external reference): they test translation, not physics.
+
+SIESTA/AE Mapping:
+    SIESTA fdf conventions (manual, "The flexible data format").
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import siesta_kokkos as sk
+from siesta_kokkos.runner import find_engine, run_case
+from siesta_kokkos.units import BOHR_ANG, HA_PER_BOHR3_GPA, HA_PER_BOHR_EV_PER_ANG, HARTREE_EV
+
+pytestmark = pytest.mark.self_consistent_only
+
+SI_FDF = """\
+SystemName  Silicon
+System-Label  si          # label normalisation: '-' ignored
+%block Chemical_Species_Label
+  1 14 Si
+%endblock Chemical_Species_Label
+LatticeConstant 5.43 Ang
+%block LatticeVectors
+ 0.0 0.5 0.5
+ 0.5 0.0 0.5
+ 0.5 0.5 0.0
+%endblock LatticeVectors
+AtomicCoordinatesFormat ScaledByLatticeVectors
+%block AtomicCoordinatesAndAtomicSpecies
+ 0.00 0.00 0.00 1
+ 0.25 0.25 0.25 1
+%endblock AtomicCoordinatesAndAtomicSpecies
+PAO.BasisSize SZ
+SK.Grid light
+%block kgrid.MonkhorstPack
+ 2 0 0 0.0
+ 0 2 0 0.0
+ 0 0 2 0.0
+%endblock kgrid.MonkhorstPack
+MeshCutof 300 Ry
+"""
+
+
+def _engine_available() -> bool:
+    try:
+        find_engine()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+needs_engine = pytest.mark.skipif(not _engine_available(), reason="siesta_kokkos_run not built")
+
+
+def test_fdf_geometry_units_and_unused_keywords() -> None:
+    """Fractional coordinates, Angstrom lattice constant, normalised labels, unused-keyword report."""
+    inp = sk.read_fdf_text(SI_FDF)
+    st = inp.calculation.structure
+    assert inp.calculation.label == "si"
+    assert st.is_periodic and st.symbols == ("Si", "Si")
+    assert np.allclose(st.cell[0], [0.0, 2.715, 2.715])
+    assert np.allclose(st.positions[1], [1.3575, 1.3575, 1.3575])
+    assert inp.calculation.settings.kmesh == (2, 2, 2)
+    assert inp.calculation.settings.basis == "SZ" and inp.calculation.settings.grid == "light"
+    assert inp.unused == ["MeshCutof"]
+
+
+def test_fdf_molecule_spin_and_bandlines() -> None:
+    """No lattice -> molecule; Spin, DM.InitSpin, temperature in eV; BandLines in pi/a and reciprocal units."""
+    mol = sk.read_fdf_text(
+        "%block ChemicalSpeciesLabel\n 1 8 O\n%endblock ChemicalSpeciesLabel\n"
+        "AtomicCoordinatesFormat Ang\n%block AtomicCoordinatesAndAtomicSpecies\n"
+        " 0 0 0 1\n 0 0 1.21 1\n%endblock AtomicCoordinatesAndAtomicSpecies\n"
+        "Spin polarized\n%block DM.InitSpin\n 1 +\n 2 1.0\n%endblock DM.InitSpin\n"
+        "ElectronicTemperature 0.025852 eV\n"
+    )
+    c = mol.calculation
+    assert not c.structure.is_periodic
+    assert c.settings.nspin == 2 and c.structure.magnetic_moments == (1.0, 1.0)
+    assert abs(c.settings.temperature_k - 300.0) < 0.1
+    base = SI_FDF.replace("MeshCutof 300 Ry\n", "")
+    pi_a = sk.read_fdf_text(base + "%block BandLines\n 1 0 0 0 G\n 10 0 2 0 X\n%endblock BandLines\n")
+    rec = sk.read_fdf_text(base + "BandLinesScale ReciprocalLatticeVectors\n"
+                           "%block BandLines\n 1 0 0 0 G\n 10 0.5 0 0.5 X\n%endblock BandLines\n")
+    assert pi_a.band_path is not None and rec.band_path is not None
+    assert np.allclose(pi_a.band_path.corners[1], [0.5, 0.0, 0.5])  # X = (2 pi/a)(0,1,0)
+    assert np.allclose(pi_a.band_path.corners, rec.band_path.corners)
+
+
+def test_settings_validation() -> None:
+    """Invalid names and inconsistent spin-orbit settings are rejected."""
+    with pytest.raises(ValueError):
+        sk.Settings(xc="B3LYP")
+    with pytest.raises(ValueError):
+        sk.Settings(spin="spin-orbit", relativity="zora")
+    assert sk.Settings(spin="spin-orbit").relativistic_mode == "zora_soc"
+    assert sk.Settings(relativity="none").relativistic_mode == "non_relativistic"
+
+
+def test_confined_spectrum_basis_settings() -> None:
+    """``tier1``..``tier4`` and ``s3p3d2f1`` map to the engine's confined-spectrum keys (A8)."""
+    cfg = sk.Settings(basis="tier2", basis_radius_ang=3.7).to_config(periodic=True)
+    assert cfg["spectrum_tier"] == 2
+    assert cfg["spectrum_rc_bohr"] == pytest.approx(3.7 / BOHR_ANG)
+    assert cfg["basis_tier"] == "DZP"
+    cfg = sk.Settings(basis="s3p3d2f1").to_config(periodic=True)
+    assert cfg["spectrum_per_l"] == [3, 3, 2, 1]
+    assert "spectrum_rc_bohr" not in cfg
+    assert sk.Settings(basis="p2s1").to_config(periodic=True)["spectrum_per_l"] == [1, 2]
+    assert "spectrum_tier" not in sk.Settings(basis="TZP").to_config(periodic=True)
+    with pytest.raises(ValueError):
+        sk.Settings(basis="tier9")
+    with pytest.raises(ValueError):
+        sk.Settings(basis="DZP", basis_radius_ang=3.7)
+
+
+@needs_engine
+def test_calculation_matches_direct_engine_run_and_units() -> None:
+    """``Calculation.run`` equals a direct engine run of ``to_case()``, converted to eV/Ang/GPa."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    res = calc.run()
+    raw = run_case(calc.to_case())
+    assert res.converged
+    assert res.energy_ev == pytest.approx(raw["energy_components"]["e_total"] * HARTREE_EV, abs=1e-9)
+    assert res.free_energy_ev == pytest.approx(raw["final_post_scf_free_e"] * HARTREE_EV, abs=1e-9)
+    f = np.asarray(raw["forces"]) * HA_PER_BOHR_EV_PER_ANG
+    assert np.allclose(res.forces_ev_ang, f, atol=1e-12)
+    s = np.asarray(raw["stress"]).reshape(3, 3) * HA_PER_BOHR3_GPA
+    assert res.pressure_gpa == pytest.approx(-np.trace(s) / 3.0, abs=1e-12)
+    assert res.eigenvalues_ev.shape == (1, len(res.kpoints), res.n_orbitals)
+    assert res.n_electrons == pytest.approx(28.0)
+    assert len(res.scf_history) == res.n_iterations
+    assert BOHR_ANG * 1.8897261245650618 == pytest.approx(1.0)
+
+
+@needs_engine
+def test_band_path_gamma_equals_scf_gamma() -> None:
+    """Non-SCF band energies at Gamma equal the SCF eigenvalues at Gamma (first k of a Gamma-centred mesh)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    res = calc.run(bands=sk.BandPath.from_labels("fcc", "G-X", n_points=4))
+    assert res.bands is not None
+    assert np.allclose(res.kpoints[0], 0.0)
+    assert np.allclose(res.bands.energies_ev[0, 0], res.eigenvalues_ev[0, 0], atol=1e-6)
+
+
+@needs_engine
+def test_cli_check_run_and_files(tmp_path: Path) -> None:
+    """``--check`` exit 3 with the typo reported; a run exits 0 and writes the SIESTA-format files."""
+    fdf = tmp_path / "si.fdf"
+    fdf.write_text(SI_FDF, encoding="utf-8")
+    cmd = [sys.executable, "-m", "siesta_kokkos", str(fdf)]
+    pkg = str(Path(sk.__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (pkg, os.environ.get("PYTHONPATH")) if p)}
+    chk = subprocess.run([*cmd, "--check"], capture_output=True, text=True, cwd=tmp_path, env=env, check=False)
+    assert chk.returncode == 3 and "MeshCutof" in chk.stdout
+    run = subprocess.run([*cmd, "--threads", "2"], capture_output=True, text=True, cwd=tmp_path, env=env,
+                         check=False)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "SCF converged" in run.stdout
+    for ext in ("json", "FA", "EIG", "XV"):
+        assert (tmp_path / f"si.{ext}").is_file()
+    summary = json.loads((tmp_path / "si.json").read_text(encoding="utf-8"))
+    assert summary["units"]["energy"] == "eV" and summary["outcome"] == "converged"
+
+
+def test_default_kshift_and_fdf_shift_column() -> None:
+    """Even meshes are shifted by default, odd ones Gamma-centred; an explicit fdf shift column is kept."""
+    assert sk.Settings(kmesh=(4, 4, 4)).effective_kshift() == [0.5, 0.5, 0.5]
+    assert sk.Settings(kmesh=(3, 4, 1)).effective_kshift() == [0.0, 0.5, 0.0]
+    assert sk.Settings(kmesh=(4, 4, 4), kshift=(0.0, 0.0, 0.0)).effective_kshift() == [0.0, 0.0, 0.0]
+    explicit = sk.read_fdf_text(SI_FDF).calculation.settings
+    assert explicit.effective_kshift() == [0.0, 0.0, 0.0]
+    implicit = sk.read_fdf_text(SI_FDF.replace(" 2 0 0 0.0\n 0 2 0 0.0\n 0 0 2 0.0", " 2 0 0\n 0 2 0\n 0 0 2"))
+    assert implicit.calculation.settings.effective_kshift() == [0.5, 0.5, 0.5]
+
+
+def test_valence_radii_settings_and_fdf_block() -> None:
+    """Explicit first-zeta radii (OPEN_ISSUES E4): validation, case.json in Bohr, FDF block units."""
+    s = sk.Settings(basis="DZP", valence_radii_ang={"Si": [3.5, 4.2]})
+    case = sk.Calculation(sk.read_fdf_text(SI_FDF).calculation.structure, s).to_case()
+    assert case["config"]["valence_rcuts_bohr"]["Si"] == pytest.approx([3.5 / BOHR_ANG, 4.2 / BOHR_ANG])
+    with pytest.raises(ValueError):
+        sk.Settings(basis="tier2", valence_radii_ang={"Si": [3.5, 4.2]})
+    with pytest.raises(ValueError):
+        sk.Settings(valence_radii_ang={"Si": [-1.0, 4.2]})
+    ang = sk.read_fdf_text(SI_FDF + "%block SK.ValenceRadii\n Si 3.5 4.2\n%endblock SK.ValenceRadii\n")
+    bohr = sk.read_fdf_text(SI_FDF + "%block SK.ValenceRadii\n Si 6.6 7.9 Bohr\n%endblock SK.ValenceRadii\n")
+    assert ang.calculation.settings.valence_radii_ang == {"Si": (3.5, 4.2)}
+    assert bohr.calculation.settings.valence_radii_ang["Si"] == pytest.approx((6.6 * BOHR_ANG, 7.9 * BOHR_ANG))
+    assert "SK.ValenceRadii" not in ang.unused
+
+
+@needs_engine
+def test_valence_radii_reach_the_engine() -> None:
+    """The engine builds the first-zeta functions at the given radii (reported as rcut_bohr)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    base = calc.settings
+    from dataclasses import replace
+    radii = (3.3, 4.0)
+    res = sk.Calculation(calc.structure, replace(base, basis="SZ", forces=False,
+                                                  valence_radii_ang={"Si": radii})).run()
+    rc = sorted({round(f["rcut_bohr"], 3) for f in res.raw["basis"][0]["radial_functions"] if not f["core"]})
+    # r_cut is snapped to the next point of the logarithmic radial grid (< 0.5 %).
+    assert rc == pytest.approx([r / BOHR_ANG for r in radii], rel=5e-3)
+    assert res.raw["overlap_lowdin_kpoints"] == 0
+    assert 0.0 < res.raw["overlap_rcond_min"] <= 1.0
+
+
+@needs_engine
+def test_tight_binding_export_reproduces_engine_bands(tmp_path: Path) -> None:
+    """The exported H(T), S(T) give the engine's band energies at arbitrary k (OPEN_ISSUES F3)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    path = sk.BandPath.from_labels("fcc", "G-X-W-L", n_points=8)
+    tb_file = tmp_path / "si_tb.json"
+    res = calc.run(bands=path, tight_binding=tb_file)
+    tb = sk.load_tight_binding(tb_file)
+    assert tb.n_orb == res.raw["n_orb"] and tb.nspin == 1
+    assert tb.fermi_energy_ha == pytest.approx(res.raw["fermi_energy_ha"])
+    assert res.bands is not None
+    for ik in (0, 3, len(res.bands.kpoints) - 1):
+        e_tb = tb.eigenvalues(res.bands.kpoints[ik]) * HARTREE_EV
+        assert e_tb == pytest.approx(res.bands.energies_ev[0][ik], abs=1e-7)
+
+
+def test_frozen_core_electrons_settings_and_fdf() -> None:
+    """Per-species frozen core (OPEN_ISSUES A7): validation, case.json and the FDF block."""
+    s = sk.Settings(frozen_core_electrons={"Si": 10})
+    case = sk.Calculation(sk.read_fdf_text(SI_FDF).calculation.structure, s).to_case()
+    assert case["config"]["frozen_core_electrons"] == {"Si": 10}
+    with pytest.raises(ValueError):
+        sk.Settings(frozen_core_electrons={"Si": -2})
+    fdf = sk.read_fdf_text(SI_FDF + "%block SK.FrozenCoreElectrons\n Si 10\n%endblock SK.FrozenCoreElectrons\n")
+    assert fdf.calculation.settings.frozen_core_electrons == {"Si": 10}
+    assert "SK.FrozenCoreElectrons" not in fdf.unused
+
+
+@needs_engine
+def test_frozen_core_tight_binding_reproduces_engine_bands(tmp_path: Path) -> None:
+    """Frozen core: the engine's valence bands are those of the core-projected problem, also from H(T), S(T)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    from dataclasses import replace
+    s = replace(calc.settings, frozen_core_electrons={"Si": 10}, forces=False)
+    path = sk.BandPath.from_labels("fcc", "G-X", n_points=4)
+    tb_file = tmp_path / "si_fc_tb.json"
+    res = sk.Calculation(calc.structure, s).run(bands=path, tight_binding=tb_file)
+    assert res.raw["n_frozen_core_orbitals"] == 10
+    tb = sk.load_tight_binding(tb_file)
+    assert sum(o["frozen"] for o in tb.orbitals) == 10
+    assert res.bands is not None
+    for ik in range(len(res.bands.kpoints)):
+        e_tb = tb.eigenvalues(res.bands.kpoints[ik]) * HARTREE_EV
+        assert len(e_tb) == tb.n_orb - 10
+        assert e_tb == pytest.approx(res.bands.energies_ev[0][ik], abs=1e-7)
+
+
+def test_dispersion_settings_and_fdf() -> None:
+    """DFT-D3 is requested with ``dispersion='d3'`` or SIESTA's ``DFTD3 true`` (OPEN_ISSUES B4)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    assert calc.to_case()["config"]["dispersion"] == "none"
+    d3 = sk.Calculation(calc.structure, sk.Settings(dispersion="d3")).to_case()
+    assert d3["config"]["dispersion"] == "dft_d3_bj"
+    assert sk.read_fdf_text(SI_FDF + "DFTD3 true\n").calculation.settings.dispersion == "d3"
+    with pytest.raises(ValueError):
+        sk.Settings(dispersion="d4")

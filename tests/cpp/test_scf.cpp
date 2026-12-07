@@ -1,0 +1,312 @@
+#include "siesta_kokkos/core/concepts.hpp"
+#include "siesta_kokkos/core/constants.hpp"
+#include "siesta_kokkos/integrals/neighbor_list.hpp"
+#include "siesta_kokkos/integrals/two_center.hpp"
+#include "siesta_kokkos/scf/controller.hpp"
+#include "siesta_kokkos/scf/descriptors.hpp"
+#include "siesta_kokkos/scf/driver.hpp"
+#include "siesta_kokkos/scf/eigensolver.hpp"
+#include "siesta_kokkos/scf/mixer.hpp"
+#include "siesta_kokkos/species/basis_gen.hpp"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <limits>
+#include <vector>
+
+using namespace siesta_kokkos::core;
+using namespace siesta_kokkos::integrals;
+using namespace siesta_kokkos::scf;
+using namespace siesta_kokkos::species;
+
+static_assert(EigenSolver<LapackEigenSolver>);
+static_assert(SCFMixer<KrylovSCFMixer>);
+
+namespace {
+
+Structure make_h2o_mol() {
+    Structure st;
+    st.pbc = {false, false, false};
+    st.cell = {35.0, 0.0, 0.0, 0.0, 35.0, 0.0, 0.0, 0.0, 35.0};
+    st.positions = {
+        {0.0, 0.0, 0.2216648744},
+        {0.0, 1.4309006215, -0.8866594976},
+        {0.0, -1.4309006215, -0.8866594976},
+    };
+    st.species_indices = {0, 1, 1};
+    st.atomic_numbers = {8, 1, 1};
+    st.species_labels = {"O", "H"};
+    return st;
+}
+
+Structure make_si_crystal() {
+    const double a = 10.2625;
+    Structure st;
+    st.pbc = {true, true, true};
+    st.cell = {0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0};
+    st.positions = {{0.0, 0.0, 0.0}, {0.25 * a, 0.25 * a, 0.25 * a}};
+    st.species_indices = {0, 0};
+    st.atomic_numbers = {14, 14};
+    st.species_labels = {"Si"};
+    return st;
+}
+
+} // namespace
+
+TEST_CASE("SCF descriptors, deterministic 1x1 SVD, and adaptive controller guards",
+          "[scf][descriptors][mixer][controller]") {
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+
+    const Structure si = make_si_crystal();
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    const BasisData b_si = gen.build_basis(si, {sp_si});
+    const double vac_si = estimate_vacuum_fraction(si);
+    REQUIRE(vac_si == Catch::Approx(0.0).margin(1.0e-12));
+
+    const auto rec_si = recommend_scf_defaults(si, b_si, cfg);
+    REQUIRE(rec_si.w_base >= 0.020);
+    REQUIRE(rec_si.w_base <= 0.250);
+    REQUIRE(rec_si.n_hist >= 4);
+    REQUIRE(rec_si.n_hist <= 12);
+    REQUIRE_FALSE(rec_si.descriptors.is_slab_or_molecule);
+
+    const Structure h2o = make_h2o_mol();
+    const SpeciesData sp_o = gen.generate_species("O", 8, cfg);
+    const SpeciesData sp_h = gen.generate_species("H", 1, cfg);
+    const BasisData b_h2o = gen.build_basis(h2o, {sp_o, sp_h});
+    REQUIRE(estimate_vacuum_fraction(h2o) > 0.5);
+    const auto rec_h2o = recommend_scf_defaults(h2o, b_h2o, cfg);
+    REQUIRE(rec_h2o.descriptors.is_slab_or_molecule);
+    REQUIRE(rec_h2o.tikhonov_reg == Catch::Approx(1.5e-3));
+
+    // Deterministic 1x1 SVD contract
+    const auto svd_zero = deterministic_svd_pinv(1, {0.0});
+    REQUIRE(svd_zero.info == 0);
+    REQUIRE(svd_zero.rank == 0);
+    REQUIRE(svd_zero.inv[0] == 0.0);
+
+    const auto svd_val = deterministic_svd_pinv(1, {4.0});
+    REQUIRE(svd_val.info == 0);
+    REQUIRE(svd_val.rank == 1);
+    REQUIRE(svd_val.inv[0] == Catch::Approx(0.25).margin(1.0e-14));
+
+    const auto svd_2 = deterministic_svd_pinv(2, {2.0, 0.0, 0.0, 5.0});
+    REQUIRE(svd_2.info == 0);
+    REQUIRE(svd_2.rank == 2);
+    REQUIRE(svd_2.inv[0] == Catch::Approx(0.5).margin(1.0e-13));
+    REQUIRE(svd_2.inv[3] == Catch::Approx(0.2).margin(1.0e-13));
+
+    // Adaptive controller: iteration-1 guard, annealing temperature guard, 3-spike quarantine, NaN
+    cfg.dm_tol = 1.0e-5;
+    cfg.h_tol = 1.0e-5;
+    cfg.electronic_temperature_k = 300.0;
+    AdaptiveControllerState st0;
+    st0.iteration = 0;
+    st0.w_base = 0.2;
+    st0.w_cur = 0.2;
+    st0.active_temperature_k = 300.0;
+    const auto dec1 = update_adaptive_state(st0, cfg, 1.0e-9, 1.0e-9, 1.0e-12);
+    REQUIRE_FALSE(dec1.converged); // Iteration-1 guard!
+
+    AdaptiveControllerState st_ann = dec1.next_state;
+    st_ann.active_temperature_k = 1000.0;
+    const auto dec_ann = update_adaptive_state(st_ann, cfg, 1.0e-9, 1.0e-9, 1.0e-12);
+    REQUIRE_FALSE(dec_ann.converged); // Mismatched temperature guard!
+
+    AdaptiveControllerState st_spike;
+    st_spike.iteration = 5;
+    st_spike.w_base = 0.2;
+    st_spike.w_cur = 0.2;
+    st_spike.prev_d_max = 0.01;
+    st_spike.prev_h_max = 0.01;
+    st_spike.streak_bad = 2;
+    const auto dec_sp = update_adaptive_state(st_spike, cfg, 0.05, 0.05, 1.0e-3);
+    REQUIRE(dec_sp.quarantine_history);
+    REQUIRE(dec_sp.next_state.w_cur < 0.2);
+
+    const auto dec_nan =
+        update_adaptive_state(st0, cfg, std::numeric_limits<double>::quiet_NaN(), 1.0e-3, 1.0e-3);
+    REQUIRE(dec_nan.outcome == SCFOutcome::NumericalBreakdown);
+}
+
+TEST_CASE("LapackEigenSolver trace identities and complex vs real Bloch solve",
+          "[scf][eigensolver]") {
+    const Structure si = make_si_crystal();
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    const BasisData basis = gen.build_basis(si, {sp_si});
+    const SparsePattern pat = build_neighbor_pattern(si, basis);
+    TwoCenterEngine tc({sp_si});
+    const auto st_res = tc.evaluate(si, basis, pat, cfg);
+
+    KPointGrid kg;
+    kg.k_frac = {{0.0, 0.0, 0.0}, {0.17, 0.29, 0.41}};
+    kg.weights = {0.5, 0.5};
+
+    LapackEigenSolver eig;
+    eig.prepare(si, basis, pat, st_res.overlap, kg);
+    REQUIRE(eig.prepared_overlaps()[0].is_real_k);
+    REQUIRE_FALSE(eig.prepared_overlaps()[1].is_real_k);
+
+    const auto sol = eig.solve(st_res.kinetic, 1, 28.0, 300.0);
+    double tr_ds = 0.0;
+    double tr_dh = 0.0;
+    double tr_es = 0.0;
+    for (std::int64_t i = 0; i < pat.nnz; ++i) {
+        const auto iu = static_cast<std::size_t>(i);
+        tr_ds += sol.dm_sparse[iu] * st_res.overlap[iu];
+        tr_dh += sol.dm_sparse[iu] * st_res.kinetic[iu];
+        tr_es += sol.edm_sparse[iu] * st_res.overlap[iu];
+    }
+    REQUIRE(tr_ds == Catch::Approx(28.0).margin(1.0e-11));
+    REQUIRE(tr_dh == Catch::Approx(sol.band_energy_ha).margin(1.0e-11));
+    REQUIRE(tr_es == Catch::Approx(sol.band_energy_ha).margin(1.0e-11));
+}
+
+TEST_CASE("End-to-end SCF convergence across mixers, spin polarization, and Atomic ZORA",
+          "[scf][driver]") {
+    const Structure h2o = make_h2o_mol();
+    SCFDriver driver;
+    SCFRunOptions opts;
+    opts.basis_options.tier = BasisTier::SZ;
+    opts.e_tol_ha = 1.0e-8;
+
+    SCFConfig cfg;
+    cfg.nspin = 1;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    cfg.grid_tier = GridTier::Intermediate;
+    cfg.l_hartree = 6;
+    cfg.electronic_temperature_k = 0.0;
+    cfg.dm_tol = 1.0e-7;
+    cfg.h_tol = 1.0e-7;
+    cfg.w_base = 0.25;
+    cfg.n_hist = 8;
+    cfg.max_scf_iter = 60;
+
+    std::vector<double> energies;
+    for (MixerKind mk : {MixerKind::TikhonovPulay, MixerKind::Broyden, MixerKind::AdiisToPulay}) {
+        cfg.mixer_kind = mk;
+        cfg.mixing_mode = MixingMode::Hamiltonian;
+        const auto res = driver.run(h2o, cfg, opts);
+        REQUIRE(res.state.outcome == SCFOutcome::Converged);
+        REQUIRE(res.observables.dm_out_recomputed);
+        REQUIRE(std::abs(res.observables.harris_energy - res.observables.final_post_scf_free_e) <=
+                1.0e-6);
+        energies.push_back(res.observables.final_post_scf_free_e);
+    }
+
+    // Density-matrix mixing agreement
+    cfg.mixer_kind = MixerKind::TikhonovPulay;
+    cfg.mixing_mode = MixingMode::DensityMatrix;
+    const auto res_dm = driver.run(h2o, cfg, opts);
+    REQUIRE(res_dm.state.outcome == SCFOutcome::Converged);
+    REQUIRE(res_dm.observables.dm_out_recomputed);
+    energies.push_back(res_dm.observables.final_post_scf_free_e);
+
+    for (double e : energies) {
+        REQUIRE(std::abs(e - energies.front()) <= 1.0e-6);
+    }
+
+    // Atomic ZORA converges and stays lower in total energy than non-relativistic on H2O
+    cfg.mixing_mode = MixingMode::Hamiltonian;
+    cfg.relativistic_mode = RelativisticMode::AtomicZora;
+    const auto res_zora = driver.run(h2o, cfg, opts);
+    REQUIRE(res_zora.state.outcome == SCFOutcome::Converged);
+    REQUIRE(res_zora.observables.final_post_scf_free_e < energies.front());
+
+    // Collinear spin-polarized H atom with decoupled spin mixing
+    Structure h_atom;
+    h_atom.pbc = {false, false, false};
+    h_atom.cell = {30.0, 0.0, 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 30.0};
+    h_atom.positions = {{0.0, 0.0, 0.0}};
+    h_atom.species_indices = {0};
+    h_atom.atomic_numbers = {1};
+    h_atom.species_labels = {"H"};
+    h_atom.initial_moments = {{0.0, 0.0, 1.0}};
+
+    SCFConfig cfg_spin = cfg;
+    cfg_spin.nspin = 2;
+    cfg_spin.relativistic_mode = RelativisticMode::NonRelativistic;
+    cfg_spin.spin_mixing_mode = SpinMixingMode::Decoupled;
+    cfg_spin.w_base = 0.20;
+    const auto res_h = driver.run(h_atom, cfg_spin, opts);
+    REQUIRE(res_h.state.outcome == SCFOutcome::Converged);
+    REQUIRE(res_h.observables.dm_out_recomputed);
+    REQUIRE(std::abs(res_h.state.total_magnetic_moment[2]) == Catch::Approx(1.0).margin(1.0e-4));
+}
+
+TEST_CASE("Empty spin channel switches to density-matrix mixing; d/f-block energy shift",
+          "[scf][driver][defaults]") {
+    // DZP H atom, fully spin-polarised: Hamiltonian mixing used to diverge (D-016). The driver must
+    // switch to density-matrix mixing and reach the same energy as an explicit density-matrix run.
+    Structure h_atom;
+    h_atom.pbc = {false, false, false};
+    h_atom.cell = {30.0, 0.0, 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 30.0};
+    h_atom.positions = {{0.0, 0.0, 0.0}};
+    h_atom.species_indices = {0};
+    h_atom.atomic_numbers = {1};
+    h_atom.species_labels = {"H"};
+    h_atom.initial_moments = {{0.0, 0.0, 1.0}};
+
+    SCFRunOptions opts;
+    opts.basis_options.tier = BasisTier::DZP;
+    opts.compute_forces_stress = false;
+    SCFConfig cfg;
+    cfg.nspin = 2;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.electronic_temperature_k = 0.0;
+    cfg.max_scf_iter = 60;
+    cfg.mixing_mode = MixingMode::Hamiltonian;
+
+    SCFDriver driver;
+    const auto res_auto = driver.run(h_atom, cfg, opts);
+    REQUIRE(res_auto.state.outcome == SCFOutcome::Converged);
+    REQUIRE(res_auto.mixing_mode_used == MixingMode::DensityMatrix);
+    REQUIRE(res_auto.state.total_magnetic_moment[2] == Catch::Approx(1.0).margin(1.0e-6));
+    REQUIRE(res_auto.observables.final_post_scf_free_e < -0.48);
+
+    cfg.mixing_mode = MixingMode::DensityMatrix;
+    const auto res_dm = driver.run(h_atom, cfg, opts);
+    REQUIRE(res_dm.state.outcome == SCFOutcome::Converged);
+    REQUIRE(std::abs(res_dm.observables.final_post_scf_free_e -
+                     res_auto.observables.final_post_scf_free_e) <= 1.0e-8);
+
+    // A closed-shell-in-both-channels atom keeps Hamiltonian mixing.
+    Structure o_atom = h_atom;
+    o_atom.atomic_numbers = {8};
+    o_atom.species_labels = {"O"};
+    o_atom.initial_moments = {{0.0, 0.0, 2.0}};
+    cfg.mixing_mode = MixingMode::Hamiltonian;
+    opts.basis_options.tier = BasisTier::SZ;
+    const auto res_o = driver.run(o_atom, cfg, opts);
+    REQUIRE(res_o.state.outcome == SCFOutcome::Converged);
+    REQUIRE(res_o.mixing_mode_used == MixingMode::Hamiltonian);
+    // A11 diagnostic: the overlap of a small basis is well conditioned and factorised by Cholesky.
+    REQUIRE(res_o.overlap_rcond_min > 1.0e-6);
+    REQUIRE(res_o.overlap_rcond_min <= 1.0);
+    REQUIRE(res_o.overlap_lowdin_kpoints == 0);
+
+    // Element classes of the default energy shift.
+    const BasisGenOptions bopts;
+    for (int z : {1, 6, 8, 14, 20, 31, 32, 49, 54, 81, 82}) {
+        REQUIRE(energy_shift_for_species(z, bopts) == bopts.energy_shift_ha);
+    }
+    for (int z : {21, 26, 28, 30, 39, 46, 48, 72, 74, 78, 79, 80}) {
+        REQUIRE(energy_shift_for_species(z, bopts) == bopts.energy_shift_tm_ha);
+    }
+    for (int z : {57, 64, 71, 89, 92, 103}) {
+        REQUIRE(energy_shift_for_species(z, bopts) == bopts.energy_shift_heavy_ha);
+    }
+    // D-023 class defaults: 0.02 eV main group, 0.136 eV d block (3d/4d/5d), 0.05 eV 4f/5f.
+    REQUIRE(bopts.energy_shift_ha < bopts.energy_shift_heavy_ha);
+    REQUIRE(bopts.energy_shift_heavy_ha < bopts.energy_shift_tm_ha);
+}

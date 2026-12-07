@@ -1,0 +1,686 @@
+{
+ "protocol": "siesta 5.4.2-32-g673822fa1 (spglib branch), PBE, non-spin-polarised, Fermi-Dirac 0.0045 Ry, MeshCutoff 800 Ry, Gamma-centred mesh of spacing 0.10 1/Angstrom at the reference volume (kgrid.UseSymmetry), ACWF volumes; docs/design/bench_siesta_ion_eos.py",
+ "reference_fc": "docs/design/acwf_results_tier3_frozen_core.json (tier3, same frozen core as the pseudopotential: Si 10, Fe 10, W 60, Pb 68 electrons)",
+ "pseudopotentials": "PseudoDojo 0.5 PBE standard PSML (Si, Fe, W); Pb: PseudoDojo 0.4 PBE FR standard PSML, scalar-relativistic set, because the 0.5 Pb PSML has its projectors shifted by one channel (also Bi, Po, Rn, Te, Tl)",
+ "lmax_note": "l <= 3: the spglib branch's DM symmetrisation stops at f (dm_sym_init: l>3 PAO not supported); Si tier3 with and without g: epsilon vs frozen core 0.017 / 0.017",
+ "pb_dzp_0.5": "SIESTA DZP with the 0.5 Pb PSML: no EOS minimum in the ACWF range (energy decreasing towards 0.94 V0)",
+ "runs": {
+  "Si:dzp": {
+   "label": "SIESTA DZP (its own PAOs)",
+   "pseudodojo": "0.5",
+   "config": "Si-X/Diamond",
+   "kmesh": [
+    20,
+    20,
+    20
+   ],
+   "energies": [
+    -114.99055,
+    -115.0050355,
+    -115.013948,
+    -115.0175805,
+    -115.0166515,
+    -115.011418,
+    -115.0024645
+   ],
+   "v0": 20.571773128092428,
+   "b0": 0.5559227419622513,
+   "b1": 4.038238811168454,
+   "eps_ref": 0.3483072464313457,
+   "nu_ref": 0.558285510210263,
+   "eps_fc": 0.37034592527750315,
+   "v0_err_pct_ref": 0.5587184243337484,
+   "v0_err_pct_fc": 0.6005229175854998
+  },
+  "Si:tier3f": {
+   "label": "make_ion_nc(tier=3, lmax=3): s4p4d3f2, sphere 6.69 Bohr",
+   "pseudodojo": "0.5",
+   "config": "Si-X/Diamond",
+   "kmesh": [
+    20,
+    20,
+    20
+   ],
+   "energies": [
+    -115.102726,
+    -115.1156475,
+    -115.1231095,
+    -115.1253855,
+    -115.123168,
+    -115.116711,
+    -115.1065945
+   ],
+   "v0": 20.454008751811035,
+   "b0": 0.5595891185928015,
+   "b1": 3.9506501317425435,
+   "eps_ref": 0.024643293928671012,
+   "nu_ref": 0.06994755994115279,
+   "eps_fc": 0.017068223964127497,
+   "v0_err_pct_ref": -0.016936123339950093,
+   "v0_err_pct_fc": 0.024629057527647547
+  },
+  "Fe:dzp": {
+   "label": "SIESTA DZP (its own PAOs)",
+   "pseudodojo": "0.5",
+   "config": "Fe-X/BCC",
+   "kmesh": [
+    33,
+    33,
+    33
+   ],
+   "energies": [
+    -3409.135655,
+    -3409.145515,
+    -3409.1467,
+    -3409.14068,
+    -3409.127034,
+    -3409.107901,
+    -3409.082892
+   ],
+   "v0": 10.218766447957336,
+   "b0": 1.8409854641407533,
+   "b1": 4.305141170220226,
+   "eps_ref": 1.3160134593144301,
+   "nu_ref": 2.7608512507212875,
+   "eps_fc": 1.3460620283275748,
+   "v0_err_pct_ref": -2.682902456289493,
+   "v0_err_pct_fc": -2.7904765849231628
+  },
+  "Fe:tier3f": {
+   "label": "make_ion_nc(tier=3, lmax=3): s5p4d4f3 (58), sphere 6.81 Bohr",
+   "pseudodojo": "0.5",
+   "config": "Fe-X/BCC",
+   "kmesh": [
+    33,
+    33,
+    33
+   ],
+   "energies": [
+    -3410.056298,
+    -3410.077022,
+    -3410.088839,
+    -3410.092968,
+    -3410.089693,
+    -3410.08024,
+    -3410.065143
+   ],
+   "v0": 10.508949057637482,
+   "b0": 1.6787753831160903,
+   "b1": 4.562587137270918,
+   "eps_ref": 0.05161965348309675,
+   "nu_ref": 0.08212325485917973,
+   "eps_fc": 0.02053687630278786,
+   "v0_err_pct_ref": 0.08061400878993652,
+   "v0_err_pct_fc": -0.030014905520658886
+  },
+  "W:dzp": {
+   "label": "SIESTA DZP (its own PAOs)",
+   "pseudodojo": "0.5",
+   "config": "W-X/BCC",
+   "kmesh": [
+    28,
+    28,
+    28
+   ],
+   "energies": [
+    -2063.15277,
+    -2063.186194,
+    -2063.204402,
+    -2063.208489,
+    -2063.200487,
+    -2063.181537,
+    -2063.152562
+   ],
+   "v0": 16.090402290506805,
+   "b0": 1.9348557808601075,
+   "b1": 4.605384067017365,
+   "eps_ref": 0.20499966055641014,
+   "nu_ref": 0.36953141006104745,
+   "eps_fc": 0.3187927912946546,
+   "v0_err_pct_ref": -0.34110455281234353,
+   "v0_err_pct_fc": -0.523201429821607
+  },
+  "W:tier3f": {
+   "label": "make_ion_nc(tier=3, lmax=3): s5p4d4f3 (58), sphere 6.96 Bohr",
+   "pseudodojo": "0.5",
+   "config": "W-X/BCC",
+   "kmesh": [
+    28,
+    28,
+    28
+   ],
+   "energies": [
+    -2063.96569,
+    -2064.002204,
+    -2064.023462,
+    -2064.030713,
+    -2064.02575,
+    -2064.009781,
+    -2063.983875
+   ],
+   "v0": 16.170697994533505,
+   "b0": 1.893775342425836,
+   "b1": 4.587025934654117,
+   "eps_ref": 0.11197967901434655,
+   "nu_ref": 0.16094659708348533,
+   "eps_fc": 0.009473927592296141,
+   "v0_err_pct_ref": 0.1562218053469122,
+   "v0_err_pct_fc": -0.02678378709882745
+  },
+  "Pb:dzp": {
+   "label": "SIESTA DZP (its own PAOs)",
+   "pseudodojo": "0.4 FR (scalar-relativistic set)",
+   "config": "Pb-X/FCC",
+   "kmesh": [
+    22,
+    22,
+    22
+   ],
+   "energies": [
+    -1909.785414,
+    -1909.798013,
+    -1909.805365,
+    -1909.808625,
+    -1909.807623,
+    -1909.802821,
+    -1909.795171
+   ],
+   "v0": 32.186562079451285,
+   "b0": 0.30707097553262136,
+   "b1": 4.520564862015137,
+   "eps_ref": 0.47334712491231096,
+   "nu_ref": 1.1959144764730594,
+   "eps_fc": 0.5303100338069675,
+   "v0_err_pct_ref": 0.47916949695581135,
+   "v0_err_pct_fc": 0.511470973382
+  },
+  "Pb:tier3f": {
+   "label": "make_ion_nc(tier=3, lmax=3): s4p4d4f3 (57), sphere 7.47 Bohr",
+   "pseudodojo": "0.4 FR (scalar-relativistic set)",
+   "config": "Pb-X/FCC",
+   "kmesh": [
+    22,
+    22,
+    22
+   ],
+   "energies": [
+    -1910.611131,
+    -1910.620037,
+    -1910.624687,
+    -1910.626082,
+    -1910.624065,
+    -1910.619028,
+    -1910.611807
+   ],
+   "v0": 31.94047705505567,
+   "b0": 0.2532691041415097,
+   "b1": 4.900020570138421,
+   "eps_ref": 0.1779276361851379,
+   "nu_ref": 0.3205503487254518,
+   "eps_fc": 0.1714990905412298,
+   "v0_err_pct_ref": -0.2890523098924347,
+   "v0_err_pct_fc": -0.2569977970777959
+  },
+  "Pb:tier4f": {
+   "label": "make_ion_nc(tier=4, lmax=3): s5p5d5f4 (73), sphere 7.47 Bohr",
+   "pseudodojo": "0.4 FR (scalar-relativistic set)",
+   "config": "Pb-X/FCC",
+   "kmesh": [
+    22,
+    22,
+    22
+   ],
+   "energies": [
+    -1910.612989,
+    -1910.621786,
+    -1910.626342,
+    -1910.627663,
+    -1910.62559,
+    -1910.620513,
+    -1910.613264
+   ],
+   "v0": 31.92711028377657,
+   "b0": 0.25246189123759816,
+   "b1": 4.911647107248801,
+   "eps_ref": 0.20366629153046822,
+   "nu_ref": 0.3530097272860992,
+   "eps_fc": 0.19215348781898706,
+   "v0_err_pct_ref": -0.33078034762645814,
+   "v0_err_pct_fc": -0.29873924930592377
+  }
+ },
+ "psml_route": {
+  "note": "ion_from_psml (no Siesta template); Snellius genoa, 48 MPI ranks, Siesta spglib branch with the dm_sym_apply fix; must reproduce the template-route runs above",
+  "runs": {
+   "Si:tier3": {
+    "label": "make_ion_nc(<PSML>, tier=3, lmax=3): pseudopotential tables from the PSML file (Siesta's construction)",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -115.102811,
+     -115.115732,
+     -115.123193,
+     -115.125468,
+     -115.12325,
+     -115.116792,
+     -115.106675
+    ],
+    "v0": 20.453929549185336,
+    "b0": 0.5595931555749117,
+    "b1": 3.951604248775146,
+    "eps_ref": 0.024796715796221197,
+    "nu_ref": 0.07005665292631867,
+    "eps_fc": 0.01698263232979815,
+    "v0_err_pct_ref": -0.01732328075639833,
+    "v0_err_pct_fc": 0.024241739512054217
+   },
+   "Fe:tier3": {
+    "label": "make_ion_nc(<PSML>, tier=3, lmax=3): pseudopotential tables from the PSML file (Siesta's construction)",
+    "config": "Fe-X/BCC",
+    "kmesh": [
+     33,
+     33,
+     33
+    ],
+    "energies": [
+     -3410.061604,
+     -3410.082308,
+     -3410.094101,
+     -3410.098213,
+     -3410.09492,
+     -3410.085449,
+     -3410.070342
+    ],
+    "v0": 10.508380474206165,
+    "b0": 1.678706631019978,
+    "b1": 4.56951146569218,
+    "eps_ref": 0.048305717502324125,
+    "nu_ref": 0.07676702637604178,
+    "eps_fc": 0.02373260538967742,
+    "v0_err_pct_ref": 0.07519917819085453,
+    "v0_err_pct_fc": -0.035423750776220064
+   },
+   "W:tier3": {
+    "label": "make_ion_nc(<PSML>, tier=3, lmax=3): pseudopotential tables from the PSML file (Siesta's construction)",
+    "config": "W-X/BCC",
+    "kmesh": [
+     28,
+     28,
+     28
+    ],
+    "energies": [
+     -2063.966451,
+     -2064.002964,
+     -2064.024221,
+     -2064.031473,
+     -2064.02651,
+     -2064.010541,
+     -2063.984635
+    ],
+    "v0": 16.170706664503676,
+    "b0": 1.8937531634085836,
+    "b1": 4.585750140143349,
+    "eps_ref": 0.11197894876375782,
+    "nu_ref": 0.16097705764128786,
+    "eps_fc": 0.009472704613973993,
+    "v0_err_pct_ref": 0.1562755044176578,
+    "v0_err_pct_fc": -0.026730186700185676
+   },
+   "Pb:tier3": {
+    "label": "make_ion_nc(<PSML>, tier=3, lmax=3): pseudopotential tables from the PSML file (Siesta's construction)",
+    "config": "Pb-X/FCC",
+    "kmesh": [
+     22,
+     22,
+     22
+    ],
+    "energies": [
+     -1910.611439,
+     -1910.620346,
+     -1910.624994,
+     -1910.62639,
+     -1910.624372,
+     -1910.619335,
+     -1910.612114
+    ],
+    "v0": 31.94038594413773,
+    "b0": 0.2532705561958798,
+    "b1": 4.902813784403168,
+    "eps_ref": 0.17804037323966357,
+    "nu_ref": 0.3208239730558751,
+    "eps_fc": 0.17159515639410347,
+    "v0_err_pct_ref": -0.2893367375782607,
+    "v0_err_pct_fc": -0.25728228133494735
+   }
+  }
+ },
+ "chlocal_experiments": {
+  "note": "Siesta's EOS against the construction of chlocal (D-027). Accurate overlap integrals put the physical effect of Siesta's chlocal below ~0.1 % in V0 (Fe NN slope -0.020 vs exact -0.098 mRy/Bohr); the large shifts of the tapered tables come from Siesta's ch_overlap numerics. Kept: Siesta's construction.",
+  "runs": {
+   "Si:dzp_siesta_chlocal": {
+    "label": "Si DZP, Siesta conventions and radii, template tables (Siesta chlocal)",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -114.984349,
+     -114.9993235,
+     -115.008642,
+     -115.012569,
+     -115.0119205,
+     -115.0068895,
+     -114.998091
+    ],
+    "v0": 20.595940422193465,
+    "b0": 0.560600259416158,
+    "b1": 4.099318542503576,
+    "eps_ref": 0.42365888071681085,
+    "nu_ref": 0.6786556323593821,
+    "eps_fc": 0.4451499431059157,
+    "v0_err_pct_ref": 0.6768527294056526,
+    "v0_err_pct_fc": 0.7187063337124933
+   },
+   "Si:dzp_laplacian": {
+    "label": "same, chlocal = spline Laplacian of the PSML V_loc, renormalised",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -114.9946765,
+     -115.0090625,
+     -115.0178055,
+     -115.0211755,
+     -115.020038,
+     -115.0145355,
+     -115.005248
+    ],
+    "v0": 20.549925193632788,
+    "b0": 0.5625722375138544,
+    "b1": 4.072565746118147,
+    "eps_ref": 0.28732622757144904,
+    "nu_ref": 0.46018195056543676,
+    "eps_fc": 0.30942917317539315,
+    "v0_err_pct_ref": 0.45192158792104475,
+    "v0_err_pct_fc": 0.49368168335530704
+   },
+   "Si:dzp_table_laplacian": {
+    "label": "same, chlocal = Laplacian of the reduced_vlocal table spline",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -114.9945525,
+     -115.008945,
+     -115.017696,
+     -115.0210725,
+     -115.0199425,
+     -115.0144455,
+     -115.0051625
+    ],
+    "v0": 20.550552553644692,
+    "b0": 0.5625857061850437,
+    "b1": 4.0668225909125155,
+    "eps_ref": 0.28910084513711964,
+    "nu_ref": 0.4632080694391729,
+    "eps_fc": 0.31119839844570474,
+    "v0_err_pct_ref": 0.45498824233118906,
+    "v0_err_pct_fc": 0.4967496126418336
+   },
+   "Si:dzp_tapered": {
+    "label": "same, reduced_vlocal extended 1 Bohr and C2-tapered, chlocal its Laplacian",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -114.9882165,
+     -115.0029375,
+     -115.012029,
+     -115.015731,
+     -115.014892,
+     -115.009678,
+     -115.0006625
+    ],
+    "v0": 20.57802327380571,
+    "b0": 0.5616858937384513,
+    "b1": 4.015072802807155,
+    "eps_ref": 0.3696749166264916,
+    "nu_ref": 0.5936332587650953,
+    "eps_fc": 0.3914640731712478,
+    "v0_err_pct_ref": 0.5892703188631776,
+    "v0_err_pct_fc": 0.631087513216233
+   },
+   "Fe:dzp_siesta_own": {
+    "label": "Fe DZP, Siesta's own file",
+    "config": "Fe-X/BCC",
+    "kmesh": [
+     33,
+     33,
+     33
+    ],
+    "energies": [
+     -3409.135655,
+     -3409.145515,
+     -3409.1467,
+     -3409.14068,
+     -3409.127034,
+     -3409.107901,
+     -3409.082892
+    ],
+    "v0": 10.218766447957336,
+    "b0": 1.8409854641407533,
+    "b1": 4.305141170220226,
+    "eps_ref": 1.3160134593144301,
+    "nu_ref": 2.7608512507212875,
+    "eps_fc": 1.3460620283275748,
+    "v0_err_pct_ref": -2.682902456289493,
+    "v0_err_pct_fc": -2.7904765849231628
+   },
+   "Fe:dzp_untruncated": {
+    "label": "same file, Siesta's chlocal construction without the 4.52-Bohr linear-grid truncation",
+    "config": "Fe-X/BCC",
+    "kmesh": [
+     33,
+     33,
+     33
+    ],
+    "energies": [
+     -3409.136301,
+     -3409.146106,
+     -3409.147239,
+     -3409.141172,
+     -3409.127482,
+     -3409.108308,
+     -3409.083261
+    ],
+    "v0": 10.217428273307386,
+    "b0": 1.8411156941837155,
+    "b1": 4.304884002703223,
+    "eps_ref": 1.3196461056105055,
+    "nu_ref": 2.7738099120465063,
+    "eps_fc": 1.3495062656659418,
+    "v0_err_pct_ref": -2.6956463890922433,
+    "v0_err_pct_fc": -2.8032064306075966
+   },
+   "Fe:dzp_tapered": {
+    "label": "same file, tapered Poisson chlocal",
+    "config": "Fe-X/BCC",
+    "kmesh": [
+     33,
+     33,
+     33
+    ],
+    "energies": [
+     -3409.059497,
+     -3409.072807,
+     -3409.076302,
+     -3409.072589,
+     -3409.061352,
+     -3409.04335,
+     -3409.021044
+    ],
+    "v0": 10.281710334365103,
+    "b0": 1.8985043161113926,
+    "b1": 5.717720958701432,
+    "eps_ref": 1.097695350801312,
+    "nu_ref": 2.1982139686176385,
+    "eps_fc": 1.1388731053083476,
+    "v0_err_pct_ref": -2.0834645138997465,
+    "v0_err_pct_fc": -2.1917012600584984
+   },
+   "Si:tier3_tapered": {
+    "label": "tier3 (l<=3) from PSML with the tapered Poisson chlocal",
+    "config": "Si-X/Diamond",
+    "kmesh": [
+     20,
+     20,
+     20
+    ],
+    "energies": [
+     -115.106592,
+     -115.11926,
+     -115.1264955,
+     -115.128546,
+     -115.1261385,
+     -115.1194985,
+     -115.109165
+    ],
+    "v0": 20.435914705217293,
+    "b0": 0.5602839666604968,
+    "b1": 3.8642928275863513,
+    "eps_ref": 0.07731800444978715,
+    "nu_ref": 0.1297312326323978,
+    "eps_fc": 0.05424568191043031,
+    "v0_err_pct_ref": -0.10538324577550329,
+    "v0_err_pct_fc": -0.06385483399115044
+   },
+   "Fe:tier3_tapered": {
+    "label": "tier3 (l<=3) from PSML with the tapered Poisson chlocal",
+    "config": "Fe-X/BCC",
+    "kmesh": [
+     33,
+     33,
+     33
+    ],
+    "energies": [
+     -3409.98554,
+     -3410.009668,
+     -3410.023745,
+     -3410.030138,
+     -3410.029229,
+     -3410.020867,
+     -3410.008441
+    ],
+    "v0": 10.567097212864146,
+    "b0": 1.6644235634860918,
+    "b1": 6.0684648194382325,
+    "eps_ref": 0.4283070423624477,
+    "nu_ref": 0.6366138093974324,
+    "eps_fc": 0.3612285611809916,
+    "v0_err_pct_ref": 0.6343804269774544,
+    "v0_err_pct_fc": 0.5231393801542916
+   },
+   "W:tier3_tapered": {
+    "label": "tier3 (l<=3) from PSML with the tapered Poisson chlocal",
+    "config": "W-X/BCC",
+    "kmesh": [
+     28,
+     28,
+     28
+    ],
+    "energies": [
+     -2064.010302,
+     -2064.044412,
+     -2064.063421,
+     -2064.068473,
+     -2064.061369,
+     -2064.043379,
+     -2064.015643
+    ],
+    "v0": 16.113758297979494,
+    "b0": 1.9091864407293913,
+    "b1": 4.679795045135372,
+    "eps_ref": 0.11257335980512426,
+    "nu_ref": 0.2112802751625229,
+    "eps_fc": 0.22892730595999566,
+    "v0_err_pct_ref": -0.19644478205212978,
+    "v0_err_pct_fc": -0.37880598215358496
+   },
+   "Pb:tier3_tapered": {
+    "label": "tier3 (l<=3) from PSML with the tapered Poisson chlocal",
+    "config": "Pb-X/FCC",
+    "kmesh": [
+     22,
+     22,
+     22
+    ],
+    "energies": [
+     -1910.611423,
+     -1910.620361,
+     -1910.624982,
+     -1910.626402,
+     -1910.624353,
+     -1910.619351,
+     -1910.612092
+    ],
+    "v0": 31.94016543890764,
+    "b0": 0.25354833939812543,
+    "b1": 4.907044119446398,
+    "eps_ref": 0.17841995234340804,
+    "nu_ref": 0.32383471072553877,
+    "eps_fc": 0.17251860136249075,
+    "v0_err_pct_ref": -0.29002510505081736,
+    "v0_err_pct_fc": -0.25797087010024367
+   }
+  }
+ },
+ "plane_wave_reference": {
+  "source": "ACWF code-data (aiidateam/acwf-verification-scripts @ fdb6adf), ABINIT, PseudoDojo psp8",
+  "v0_err_pct_vs_wien2k_fleur": {
+   "0.5b1": {
+    "Si": -0.05,
+    "Fe": -0.135,
+    "W": -0.045,
+    "Pb": -0.362
+   },
+   "0.4": {
+    "Si": -0.05,
+    "Fe": -0.135,
+    "W": -0.045,
+    "Pb": -0.106
+   }
+  },
+  "epsilon": {
+   "0.5b1": {
+    "Si": 0.034,
+    "Fe": 0.086,
+    "W": 0.028,
+    "Pb": 0.23
+   },
+   "0.4": {
+    "Si": 0.034,
+    "Fe": 0.086,
+    "W": 0.028,
+    "Pb": 0.067
+   }
+  }
+ },
+ "dm_symmetrisation": {
+  "note": "Siesta spglib branch (673822fa1): dm_sym_apply symmetrised the whole gathered DM on every rank with linear column searches (97 % of the run time). Patched (rank-local rows, O(1) supercell lookup, binary search; identical results): Fe tier3 volume on 48 ranks 2512 s -> 164 s, symmetrisation ~2370 s -> ~6 s; 4 local ranks 1505 s -> 676 s."
+ }
+}

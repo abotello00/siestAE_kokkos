@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siesta-kokkos"
+version = "0.1.0"
+description = "Python interface (siesta-kokkos command, Calculation/Results API) and tooling for the siesta_kokkos all-electron DFT engine"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+
+[project.scripts]
+siesta-kokkos = "siesta_kokkos.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["siesta_kokkos*", "siesta_kokkos_tools*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["python", "kg", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["siesta_kokkos", "siesta_kokkos_tools", "kg"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+files = ["python", "kg"]
+mypy_path = ["python", "."]
+
+[[tool.mypy.overrides]]
+module = [
+    "dftd3.*",
+    "pyscf.*",
+    "spglib.*",
+    "scipy.*",
+    "mcp.*",
+    "sphinx.*",
+    "matplotlib.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests/parity"]
+pythonpath = ["python", "."]
+junit_family = "xunit1"
+addopts = "-q -rfEs"
+markers = [
+    "external_refs: tests comparing against external reference codes or frozen external reference caches",
+    "self_consistent_only: internal consistency checks without an external reference",
+]

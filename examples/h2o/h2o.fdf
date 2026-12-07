@@ -1,0 +1,24 @@
+# Water molecule, PBE, DZP. A molecule is simply an input without lattice vectors:
+# the grid and the electrostatics are free-space, so there is no box to converge.
+# The geometry is close to the experimental one (O-H 0.968 A, 104.3 deg). Forces of ~1 eV/Ang
+# remain because with the DZP basis the O-H minimum is at 0.99 A (tutorial 5).
+
+SystemName   Water molecule
+SystemLabel  h2o
+
+%block ChemicalSpeciesLabel
+  1  8  O
+  2  1  H
+%endblock ChemicalSpeciesLabel
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  0.000   0.000   0.119   1
+  0.000   0.763  -0.477   2
+  0.000  -0.763  -0.477   2
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+XC.Functional  GGA
+XC.Authors     PBE
+PAO.BasisSize  DZP
+ElectronicTemperature  0 K

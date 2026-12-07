@@ -1,0 +1,60 @@
+{
+ "provenance": {
+  "source": "SIESTA",
+  "version": "5.4.2-32-g673822fa1",
+  "pseudopotentials": "PseudoDojo 0.5 nc-sr-05_pbe_standard (PSML)",
+  "pseudo_sha256_prefix": {
+   "Si": "d74058dc9ee391d2",
+   "Fe": "55c55eac2e5f7b87",
+   "Co": "72c9cf0cea3652fe"
+  },
+  "settings": "PBE, DZP (default PAO.EnergyShift), MeshCutoff 400 Ry; inputs below",
+  "generated_at": "2026-12-02",
+  "purpose": "cross-code check of relative quantities (OPEN_ISSUES B3)"
+ },
+ "si_diamond": {
+  "lattice_constant_ang": 5.43,
+  "kgrid": "8x8x8 shifted 0.5",
+  "values": {
+   "direct_gap_gamma_ev": 2.5218,
+   "gap_gamma25_to_x1c_ev": 0.6734,
+   "valence_width_gamma_ev": 11.916800000000002
+  },
+  "fdf": "SystemLabel si\nNumberOfAtoms 2\nNumberOfSpecies 1\n%block ChemicalSpeciesLabel\n 1 14 Si\n%endblock ChemicalSpeciesLabel\nLatticeConstant 5.43 Ang\n%block LatticeVectors\n 0.0 0.5 0.5\n 0.5 0.0 0.5\n 0.5 0.5 0.0\n%endblock LatticeVectors\nAtomicCoordinatesFormat Fractional\n%block AtomicCoordinatesAndAtomicSpecies\n 0.00 0.00 0.00 1\n 0.25 0.25 0.25 1\n%endblock AtomicCoordinatesAndAtomicSpecies\nXC.Functional GGA\nXC.Authors PBE\nPAO.BasisSize DZP\nMeshCutoff 400 Ry\n%block kgrid.MonkhorstPack\n 8 0 0 0.5\n 0 8 0 0.5\n 0 0 8 0.5\n%endblock kgrid.MonkhorstPack\nBandLinesScale ReciprocalLatticeVectors\n%block BandLines\n 1 0.0 0.0 0.0 G\n 1 0.5 0.0 0.5 X\n%endblock BandLines\n"
+ },
+ "fe_bcc": {
+  "lattice_constant_ang": 2.83,
+  "kgrid": "12x12x12 shifted 0.5",
+  "electronic_temperature_k": 1000.0,
+  "values": {
+   "magnetic_moment_mub": 2.21297
+  },
+  "fdf": "SystemLabel fe\nNumberOfAtoms 1\nNumberOfSpecies 1\n%block ChemicalSpeciesLabel\n 1 26 Fe\n%endblock ChemicalSpeciesLabel\nLatticeConstant 2.83 Ang\n%block LatticeVectors\n -0.5 0.5 0.5\n 0.5 -0.5 0.5\n 0.5 0.5 -0.5\n%endblock LatticeVectors\nAtomicCoordinatesFormat Fractional\n%block AtomicCoordinatesAndAtomicSpecies\n 0.0 0.0 0.0 1\n%endblock AtomicCoordinatesAndAtomicSpecies\nXC.Functional GGA\nXC.Authors PBE\nSpin polarized\n%block DM.InitSpin\n 1 +\n%endblock DM.InitSpin\nPAO.BasisSize DZP\nMeshCutoff 400 Ry\nElectronicTemperature 1000 K\n%block kgrid.MonkhorstPack\n 12 0 0 0.5\n 0 12 0 0.5\n 0 0 12 0.5\n%endblock kgrid.MonkhorstPack\nMaxSCFIterations 200\nSCF.DM.Tolerance 1.e-6\n"
+ },
+ "co_hcp": {
+  "lattice_constant_ang": 2.507,
+  "c_over_a": 1.623,
+  "kgrid": "12x12x8, shift 0.5 along c only",
+  "electronic_temperature_k": 1000.0,
+  "values": {
+   "magnetic_moment_mub_per_atom": 1.66236
+  },
+  "fdf": "SystemLabel co\nNumberOfAtoms 2\nNumberOfSpecies 1\n%block ChemicalSpeciesLabel\n 1 27 Co\n%endblock ChemicalSpeciesLabel\nLatticeConstant 2.507 Ang\n%block LatticeVectors\n  1.0  0.0                 0.0\n -0.5  0.8660254037844386  0.0\n  0.0  0.0                 1.623\n%endblock LatticeVectors\nAtomicCoordinatesFormat Fractional\n%block AtomicCoordinatesAndAtomicSpecies\n 0.333333333333 0.666666666667 0.25 1\n 0.666666666667 0.333333333333 0.75 1\n%endblock AtomicCoordinatesAndAtomicSpecies\nXC.Functional GGA\nXC.Authors PBE\nSpin polarized\n%block DM.InitSpin\n 1 +\n 2 +\n%endblock DM.InitSpin\nPAO.BasisSize DZP\nMeshCutoff 400 Ry\nElectronicTemperature 1000 K\n%block kgrid.MonkhorstPack\n 12 0 0 0.0\n 0 12 0 0.0\n 0 0 8 0.5\n%endblock kgrid.MonkhorstPack\nMaxSCFIterations 200\nSCF.DM.Tolerance 1.e-6\n"
+ },
+ "si_ion_nc": {
+  "file": "tests/fixtures/siesta_Si_dzp.ion.nc",
+  "sha256": "d6164c7fb0ddf112a60ee70263d739a6ece9582b09ce1aa6c693ff41c5d7e7cd",
+  "written_by": "SIESTA 5.4.2-32-g673822fa1, the si_diamond run above (PseudoDojo Si PSML, PBE, DZP, PAO.EnergyShift default 0.01 Ry)",
+  "values": {
+   "siesta_total_energy_ev_own_basis": -230.026795,
+   "siesta_total_energy_ev_skk_basis_siesta_conventions": -230.016117,
+   "note": "SIESTA user-basis-netcdf runs of si_diamond with this file and with make_ion_nc(hard_confinement=True, split_convention='siesta', polarization='siesta') (D-027)"
+  }
+ },
+ "si_psml": {
+  "file": "tests/fixtures/pseudodojo_Si.psml",
+  "sha256": "d74058dc9ee391d2cda64f3974b39929f22b26ef8b03a5895cbb8bdc9b2e50ee",
+  "source": "PseudoDojo nc-sr-05 PBE standard, PSML (ONCVPSP-3.3.0+psml, uuid 78f1be70-be41-11e7-6330-179677bb7285); PseudoDojo pseudopotentials are distributed under CC BY 4.0 (van Setten et al., Comput. Phys. Commun. 226, 39 (2018))",
+  "note": "the pseudopotential from which SIESTA wrote tests/fixtures/siesta_Si_dzp.ion.nc (si_ion_nc); ion_from_psml must reproduce that file's pseudopotential tables"
+ }
+}

@@ -1,0 +1,40 @@
+# Bulk silicon in the diamond structure: PBE, DZP, 4x4x4 k-points, band structure L-Gamma-X.
+# All-electron: the 1s, 2s and 2p core shells are part of the basis; no pseudopotential file is needed.
+
+SystemName   Bulk silicon
+SystemLabel  si
+
+%block ChemicalSpeciesLabel
+  1  14  Si
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant  5.43 Ang
+%block LatticeVectors
+  0.0  0.5  0.5
+  0.5  0.0  0.5
+  0.5  0.5  0.0
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat  Fractional
+%block AtomicCoordinatesAndAtomicSpecies
+  0.00  0.00  0.00  1
+  0.25  0.25  0.25  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+PAO.BasisSize  DZP
+XC.Functional  GGA
+XC.Authors     PBE
+SK.Grid        intermediate          # atom-centred integration grid (replaces MeshCutoff)
+
+%block kgrid.MonkhorstPack           # 4x4x4, shifted by half a spacing (converges much faster)
+  4  0  0  0.5
+  0  4  0  0.5
+  0  0  4  0.5
+%endblock kgrid.MonkhorstPack
+
+BandLinesScale ReciprocalLatticeVectors
+%block BandLines
+  1   0.5 0.5 0.5  L
+ 20   0.0 0.0 0.0  Gamma
+ 25   0.5 0.0 0.5  X
+%endblock BandLines

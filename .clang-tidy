@@ -1,0 +1,12 @@
+Checks: >-
+  -*,
+  bugprone-*,
+  modernize-*,
+  performance-*,
+  readability-const-return-type,
+  -modernize-use-trailing-return-type,
+  -bugprone-easily-swappable-parameters,
+  -modernize-avoid-c-arrays
+HeaderFilterRegex: 'siesta_kokkos/(include|src|apps)/.*'
+WarningsAsErrors: ''
+FormatStyle: file

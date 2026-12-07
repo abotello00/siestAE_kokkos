@@ -1,0 +1,131 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "SIESTA_KOKKOS_USE_LIBXC": "ON",
+        "SIESTA_KOKKOS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "cpu-serial",
+      "displayName": "CPU Serial (Kokkos::Serial)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/cpu-serial",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "OFF"
+      }
+    },
+    {
+      "name": "cpu-openmp",
+      "displayName": "CPU OpenMP (Kokkos::OpenMP), macOS/Homebrew libomp",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/cpu-openmp",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "OpenMP_CXX_FLAGS": "-Xpreprocessor -fopenmp -I/usr/local/opt/libomp/include",
+        "OpenMP_CXX_LIB_NAMES": "omp",
+        "OpenMP_omp_LIBRARY": "/usr/local/opt/libomp/lib/libomp.dylib"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "linux-openmp",
+      "displayName": "CPU OpenMP (Kokkos::OpenMP), Linux (GCC/Clang OpenMP; module or conda libraries via CMAKE_PREFIX_PATH)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/cpu-openmp",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON"
+      }
+    },
+    {
+      "name": "gpu-cuda",
+      "displayName": "NVIDIA CUDA (Kokkos::Cuda)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/gpu-cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "Kokkos_ENABLE_CUDA": "ON",
+        "Kokkos_ENABLE_CUDA_LAMBDA": "ON",
+        "Kokkos_ARCH_AMPERE80": "ON"
+      }
+    },
+    {
+      "name": "gpu-hip",
+      "displayName": "AMD HIP/ROCm (Kokkos::HIP)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/gpu-hip",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "Kokkos_ENABLE_HIP": "ON"
+      }
+    },
+    {
+      "name": "gpu-sycl",
+      "displayName": "Intel SYCL (Kokkos::SYCL)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/gpu-sycl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "ON",
+        "Kokkos_ENABLE_SYCL": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "cpu-serial",
+      "configurePreset": "cpu-serial"
+    },
+    {
+      "name": "cpu-openmp",
+      "configurePreset": "cpu-openmp"
+    },
+    {
+      "name": "linux-openmp",
+      "configurePreset": "linux-openmp"
+    },
+    {
+      "name": "gpu-cuda",
+      "configurePreset": "gpu-cuda"
+    },
+    {
+      "name": "gpu-hip",
+      "configurePreset": "gpu-hip"
+    },
+    {
+      "name": "gpu-sycl",
+      "configurePreset": "gpu-sycl"
+    }
+  ]
+}

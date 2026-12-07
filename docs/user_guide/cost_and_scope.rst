@@ -1,0 +1,143 @@
+Cost compared with SIESTA, and when all-electron is worth it
+============================================================
+
+An all-electron calculation carries the core electrons and their orbitals, and integrates on grids that resolve
+the nuclear cusp. This page measures what that costs relative to SIESTA on the same systems, and gives
+guidance on when the extra cost buys something.
+
+How it was measured
+-------------------
+
+Same laptop (Intel Core i7-1068NG7, 4 cores / 8 threads, macOS), same structures, PBE, DZP basis, same k-meshes
+and electronic temperature. **SIESTA 5.4.2** with PseudoDojo 0.5 scalar-relativistic PSML pseudopotentials and
+``MeshCutoff 200 Ry`` (molecules in a 12 Angstrom box); **siesta_kokkos** with its defaults (grid
+``intermediate``, symmetry on, the default energy shifts of D-021: 0.02 eV for Si, O, H; 0.136 eV for Fe; 0.05 eV for
+Pt, the 5d default until D-023, which moved it to 0.136 eV). Wall time of the whole run, including basis
+generation, forces and stress. "One core": SIESTA on one MPI rank, siesta_kokkos with one thread. "Whole
+laptop": SIESTA on 4 MPI ranks (``Diag.ParallelOverK T`` for the k-point-rich metals and Si-2), siesta_kokkos
+with 8 threads. The script is ``docs/design/bench_siesta_comparison.py``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 14 14 12 12 13 13
+
+   * - System
+     - Electrons SIESTA / AE
+     - Orbitals SIESTA / AE
+     - One core SIESTA
+     - One core AE / SIESTA
+     - Laptop SIESTA
+     - Laptop AE / SIESTA
+   * - H\ :sub:`2`\ O molecule
+     - 8 / 10
+     - 23 / 24
+     - 4.7 s
+     - **0.9x**
+     - 2.3 s
+     - **0.8x**
+   * - Si, 2 atoms, 4x4x4 k
+     - 8 / 28
+     - 26 / 36
+     - 4.4 s
+     - 5.3x
+     - 1.6 s
+     - 5.1x
+   * - Si, 8 atoms, 2x2x2 k
+     - 32 / 112
+     - 104 / 144
+     - 13.5 s
+     - 2.2x
+     - 5.0 s
+     - 2.3x
+   * - Si, 64 atoms, Gamma (symmetry on)
+     - 256 / 896
+     - 832 / 1152
+     - 99 s
+     - **0.7x**
+     - 30 s
+     - 1.1x
+   * - Si, 64 atoms, Gamma, **no symmetry**
+     - 256 / 896
+     - 832 / 1152
+     -
+     -
+     - 29 s
+     - **79x**
+   * - bcc Fe, ferromagnetic, 8x8x8 k
+     - 16 / 26
+     - 19 / 24
+     - 12.3 s
+     - 2.3x
+     - 2.1 s
+     - 5.0x
+   * - fcc Pt, 8x8x8 k
+     - 18 / 78
+     - 19 / 49
+     - 5.5 s
+     - 10.9x
+     - 1.5 s
+     - 14x
+
+What sets the cost
+------------------
+
+* **Electrons and orbitals.** The core shells add orbitals (silicon: 18 instead of 13 per atom; platinum: 49
+  instead of 19) and electrons (platinum: 78 instead of 18). The dense eigensolver scales as the cube of the
+  number of orbitals, so heavy elements pay most.
+* **No vacuum penalty.** The grids are atom-centred. A molecule needs no box, so small molecules and clusters
+  cost about the same as in SIESTA, or less.
+* **Symmetry.** The full space group reduces the grid to irreducible points, which for a perfect crystal does
+  not grow with the supercell: a symmetric 64-atom silicon cell costs about as much as in SIESTA (0.7x on one
+  core, 1.1x on the laptop).
+* **The Hartree solver** is the main limitation today. It sums atom-centred multipoles at every grid point,
+  which costs grid points x nearby atoms. When symmetry does not reduce the grid - a defect, an amorphous
+  structure, a large molecule - it is about 80 times slower than SIESTA's FFT at 64 atoms with the default
+  0.02 eV orbitals of silicon (23 times with 0.136 eV, ``energy_shift_ev=0.136``), and the gap grows
+  with size.
+
+Accuracy at that cost
+---------------------
+
+* Removing the pseudopotential removes the pseudopotential error and transferability questions, and gives
+  the core levels. The free atoms agree with NIST to 1e-6 Ha.
+* The **basis** is then the dominant error, as in SIESTA, and the all-electron basis needs the same care.
+  Against the all-electron WIEN2k/FLEUR equations of state of 15 elemental crystals (:doc:`accuracy`), DZP
+  volumes are within 0-5 % (median :math:`\epsilon` 0.31); W, Au and Ge reach the ACWF "good" level. That is
+  not yet precise enough to be a reference for pseudopotentials. First-row
+  bond lengths with DZP are 1-4 % long (tutorial 5).
+* Relativity is in the Hamiltonian (ZORA) instead of the pseudopotential: valence levels of Pb agree with
+  scalar-relativistic Dirac to 1 mHa, and spin-orbit splittings of valence d and p shells agree with fully
+  relativistic atoms to a few per cent (Pb 5d 2.5 %, 6p 0.7 %).
+
+When to use it
+--------------
+
+**All-electron makes sense when**
+
+* you need **core-level information**: core eigenvalues and their chemical shifts, the density at the
+  nucleus, the starting point for core spectroscopies;
+* you want results **free of pseudopotential approximations**: validating pseudopotentials, high pressures
+  where cores overlap, unusual oxidation states, semicore chemistry, short bonds;
+* the system is a **molecule or cluster**, or a **high-symmetry crystal**, where the cost is close to
+  SIESTA's or lower;
+* you study **relativistic effects** of heavy elements directly in the Hamiltonian, scalar-relativistic or with
+  spin-orbit.
+
+**Use SIESTA when**
+
+* the system is large and of **low symmetry** (defects in big supercells, amorphous materials, interfaces,
+  molecular dynamics): today siesta_kokkos is an order of magnitude slower there;
+* many **heavy atoms** and many k-points are involved and only valence properties matter: the core costs a
+  factor 5-10 and adds nothing;
+* you need features siesta_kokkos does not have (relaxation and dynamics in the code, restarts, LDA+U,
+  TranSIESTA; see :doc:`siesta_differences`).
+
+A practical pattern is to use both: SIESTA for exploration and large-scale work, siesta_kokkos to check the
+pseudopotential error on representative small or symmetric cells, and for core-level quantities.
+
+What will change
+----------------
+
+The two items that set the cost balance are on the development plan: a faster Hartree solver for
+low-symmetry systems, and moving the grid and Hartree work to the GPU (today only the exchange-correlation
+kernels run there). This page will be updated with the measurements.
