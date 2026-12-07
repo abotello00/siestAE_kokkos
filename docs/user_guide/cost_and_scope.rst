@@ -15,7 +15,9 @@ and electronic temperature. **SIESTA 5.4.2** with PseudoDojo 0.5 scalar-relativi
 Pt, the 5d default until D-023, which moved it to 0.136 eV). Wall time of the whole run, including basis
 generation, forces and stress. "One core": SIESTA on one MPI rank, siesta_kokkos with one thread. "Whole
 laptop": SIESTA on 4 MPI ranks (``Diag.ParallelOverK T`` for the k-point-rich metals and Si-2), siesta_kokkos
-with 8 threads. The script is ``docs/design/bench_siesta_comparison.py``.
+with 8 threads. The script is ``docs/design/bench_siesta_comparison.py``. The rows were measured with the D-021
+defaults; the low-symmetry Si-64 row was re-measured after the faster Hartree solver of D-028 (2317 s before,
+908 s after). All siesta_kokkos times here are CPU only; a GPU is discussed below.
 
 .. list-table::
    :header-rows: 1
@@ -62,7 +64,7 @@ with 8 threads. The script is ``docs/design/bench_siesta_comparison.py``.
      -
      -
      - 29 s
-     - **79x**
+     - **31x**
    * - bcc Fe, ferromagnetic, 8x8x8 k
      - 16 / 26
      - 19 / 24
@@ -89,11 +91,11 @@ What sets the cost
 * **Symmetry.** The full space group reduces the grid to irreducible points, which for a perfect crystal does
   not grow with the supercell: a symmetric 64-atom silicon cell costs about as much as in SIESTA (0.7x on one
   core, 1.1x on the laptop).
-* **The Hartree solver** is the main limitation today. It sums atom-centred multipoles at every grid point,
-  which costs grid points x nearby atoms. When symmetry does not reduce the grid - a defect, an amorphous
-  structure, a large molecule - it is about 80 times slower than SIESTA's FFT at 64 atoms with the default
-  0.02 eV orbitals of silicon (23 times with 0.136 eV, ``energy_shift_ev=0.136``), and the gap grows
-  with size.
+* **The Hartree solver** is the main limitation on a CPU. It sums atom-centred multipoles at every grid point,
+  which costs grid points x nearby atoms, and grows with the orbital range. When symmetry does not reduce the
+  grid - a defect, an amorphous structure, a large molecule - the whole calculation is about 30 times slower
+  than SIESTA at 64 atoms with the default 0.02 eV orbitals of silicon, and the gap grows with size. On a GPU
+  this part runs 6-8 times faster than on the host CPU cores (below).
 
 Accuracy at that cost
 ---------------------
@@ -126,7 +128,8 @@ When to use it
 **Use SIESTA when**
 
 * the system is large and of **low symmetry** (defects in big supercells, amorphous materials, interfaces,
-  molecular dynamics): today siesta_kokkos is an order of magnitude slower there;
+  molecular dynamics): there siesta_kokkos is about 30 times slower on a CPU; a GPU removes most of the
+  Hartree cost but not that of the other grid stages;
 * many **heavy atoms** and many k-points are involved and only valence properties matter: the core costs a
   factor 5-10 and adds nothing;
 * you need features siesta_kokkos does not have (relaxation and dynamics in the code, restarts, LDA+U,
@@ -135,9 +138,21 @@ When to use it
 A practical pattern is to use both: SIESTA for exploration and large-scale work, siesta_kokkos to check the
 pseudopotential error on representative small or symmetric cells, and for core-level quantities.
 
+With a GPU
+----------
+
+In GPU builds the Hartree point loops of the SCF and of the forces run on the device (:doc:`performance`). On a
+Snellius H100 node (18 host cores), the low-symmetry Si-64 single point with forces and stress takes 61 s
+instead of 155 s on the same node without the GPU; the SCF Hartree drops from 75 s to 10 s and the Hartree
+forces from 24 s to 1 s. These are measured on different hardware from the laptop table above, so they are not
+a ratio to SIESTA, which has not been timed on that node. Small and symmetric cells gain little, because their
+Hartree work is small.
+
 What will change
 ----------------
 
-The two items that set the cost balance are on the development plan: a faster Hartree solver for
-low-symmetry systems, and moving the grid and Hartree work to the GPU (today only the exchange-correlation
-kernels run there). This page will be updated with the measurements.
+The remaining cost of low-symmetry cells is now spread over several grid stages: on the H100, the
+partition-weight force derivatives (24 s), the Hartree solver (10 s), the Becke grid (7 s), the potential
+matrix (6 s) and the density (3 s), all but the Hartree solver on the host. Moving them to the GPU, and a
+faster Hartree algorithm for low-symmetry systems, are on the development plan (``docs/design/OPEN_ISSUES.md``,
+C1 and D1). This page will be updated with the measurements.

@@ -264,3 +264,9 @@
 - **Done:** exported `main` (95c0a0f) as a single commit; dropped `docs/design/acwf_results_DZP_D020defaults.json` (superseded, cited nowhere); local `file://` links in `IMPLEMENTATION_PLAN.md` and a local path in the tutorial 9 output replaced by plain names; README performance row and MEMORY.md phase line updated for D-028; CI pinned to Doxygen 1.14.0 (1.18.0 segfaults, E10); `.gitignore` covers a `.venv` link; Doxygen docs for 79 public entities that the KG reported once rebuilt from fresh Doxygen XML (the device Hartree helper structs, the new profile fields, `OnsiteZoraCorrection`, file headers of `dftd3.hpp`, `pseudo_atom.hpp`, `radial_basis_tools.hpp`).
 - **Checks Run:** clean copy: OpenMP and Serial builds; C++ suite (OpenMP) 46629 test cases pass, 2 skipped; pytest parity suite; ruff, mypy, clang-format; Doxygen 1.14.0 (Snellius) and Sphinx `-W`; KG rebuilt with JUnit results, no undocumented public entities.
 
+## 2026-12-07 — User Documentation of the GPU Hartree (D-028)
+- **Objective:** user: the user guide (cost_and_scope) did not mention the GPU Hartree; update the documentation.
+- **Done:** `performance.rst` GPUs section (what runs on the device, `SK.HartreeBackend`, H100/A100 table, remaining host stages), Hartree and force stage timings in the profiling paragraph; `cost_and_scope.rst`: low-symmetry Si-64 re-measured, Hartree and "use SIESTA when" text, new "With a GPU" section, "What will change" rewritten; `index.rst` scope sentence; tutorial 9 GPU section (`.py` and `.ipynb` text, outputs unchanged); MEMORY.md item 12; known_bottlenecks laptop entry.
+- **Result:** laptop Si-64 without symmetry 2317 -> 908 s (8 threads), 79x -> 31x SIESTA.
+- **Checks Run:** Sphinx `-W`.
+

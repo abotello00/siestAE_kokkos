@@ -219,6 +219,7 @@ Adding native `spglib` space/magnetic group symmetry (`enable_symmetry = true`: 
 | Si-8 SZ | 3.8 s | 1.7-2.6 s | 0.96 / 0.15 s | 13.8 / 11.0 s |
 | Si-64 SZ | 75.4 s | 9.9 s | 23.6 / 0.93 s | 155 / 61 s |
 
+- **Laptop, host only (`[measured]`, Intel i7-1068NG7, 8 threads, clean-repo commit 1997bb5, 2026-12-07, one run):** Si-64 no symmetry, DZP, default energy shifts, single point with forces and stress, `bench_siesta_comparison.py` settings: **908 s** (D-021 re-timing: 2317 s), 9 SCF iterations; vs SIESTA 29 s: 31x (was 79x). `docs/user_guide/cost_and_scope.rst` updated.
 - **Same build on an A100 node (`[measured]`, 18 AMD Rome host cores, job 30199066):** Si-64 SCF Hartree 99.5 / 15.4 s, Hartree-force points 26.8 / 1.48 s, SSF weight forces 29.8 s (host), wall 192.6 / 76.2 s; Si-8 wall 15.7 / 12.0 s; H2O 2.3 / 1.9 s. Energies host vs device within 5e-16 relative; all `[hartree]` tests pass.
 
 - **Remaining Si-64 costs on the device run (61 s):** SSF partition-weight force derivatives 24.0 s (host; `eval_ssf_weight_and_grad` loops over all pairs of nearby image centres per point; hoisting `SSFPrecomp` out of the point loop changed nothing, the pair loop is the cost), SCF Hartree 9.9 s, Becke grid 6.9 s, potential matrix 5.9 s, density 3.4 s, Hartree forces besides the point loop 2.0 s.

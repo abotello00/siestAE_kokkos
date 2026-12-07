@@ -72,8 +72,9 @@ What it can do
    * - Hardware
      - Multi-threaded CPU (OpenMP); CUDA, HIP and SYCL builds through Kokkos
 
-It does **not** read pseudopotentials, do molecular dynamics, or (yet) run its grid and Hartree kernels on the
-GPU; see :doc:`user_guide/siesta_differences`.
+It does **not** read pseudopotentials or do molecular dynamics; see :doc:`user_guide/siesta_differences`. On
+GPUs it runs the exchange-correlation and Hartree kernels; the other grid operations and the eigensolver run on
+the host (:doc:`user_guide/performance`).
 
 What all-electron costs, and when it is worth it
 ------------------------------------------------
