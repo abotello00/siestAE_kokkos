@@ -106,15 +106,65 @@ else:
 nitpicky = False
 
 
+# Characters docutils accepts right before an inline start-string / right after an end-string.
+_RST_BEFORE_OK = set(" \t'\"([{<-/:")
+_RST_AFTER_OK = set(" \t-.,:;!?\\/'\")]}>")
+# Markdown inline code (single backticks, not RST ``literals``), inline $math$, [text](url) links.
+_MD_INLINE = re.compile(
+    r"(?<!`)`(?P<code>[^`\n]+)`(?!`)|``[^`\n]+``|\$(?P<math>[^$\n]+?)\$|\[(?P<ltext>[^\]\n]+)\]\((?P<lurl>[^)\s]+)\)"
+)
+
+
+def _md_inline_to_rst(line: str) -> str:
+    """Convert the inline Markdown of one line: code spans, ``$math$`` and links.
+
+    Code spans are converted first, so a ``$`` inside code is not taken for math. A role or literal
+    that touches a word character gets an escaped space (``\\ ``), which docutils requires and
+    removes from the output.
+    """
+    parts: list[str] = []
+    pos = 0
+    for m in _MD_INLINE.finditer(line):
+        parts.append(line[pos : m.start()])
+        if m.group("code") is not None:
+            rst = f"``{m.group('code')}``"
+        elif m.group("math") is not None:
+            rst = f":math:`{m.group('math')}`"
+        elif m.group("ltext") is not None:
+            rst = f"`{m.group('ltext')} <{m.group('lurl')}>`__"
+        else:
+            rst = m.group(0)
+        before = line[m.start() - 1] if m.start() > 0 else " "
+        after = line[m.end()] if m.end() < len(line) else " "
+        if before not in _RST_BEFORE_OK:
+            rst = "\\ " + rst
+        if after not in _RST_AFTER_OK:
+            rst += "\\ "
+        parts.append(rst)
+        pos = m.end()
+    parts.append(line[pos:])
+    return "".join(parts)
+
+
 def _md_to_rst(text: str) -> str:
-    """Convert theory/log Markdown with $...$ / $$...$$ math into clean RST."""
+    """Convert theory/log Markdown with $...$ / $$...$$ math into clean RST.
+
+    Directives (math, code) and headings start after a blank line: right after a paragraph line,
+    docutils would read ``.. math::`` as paragraph text and the equation as a literal block.
+    """
     out: list[str] = []
+
+    def _new_block() -> None:
+        if out and out[-1].strip():
+            out.append("")
+
     lines = text.splitlines()
     i = 0
     while i < len(lines):
         line = lines[i]
         if line.startswith("```"):
             lang = line[3:].strip() or "text"
+            _new_block()
             out.append(f".. code-block:: {lang}")
             out.append("")
             i += 1
@@ -126,6 +176,7 @@ def _md_to_rst(text: str) -> str:
             continue
         if line.strip().startswith("$$") and line.strip().endswith("$$") and len(line.strip()) > 4:
             expr = line.strip()[2:-2].strip()
+            _new_block()
             out.extend([".. math::", "", f"   {expr}", ""])
             i += 1
             continue
@@ -135,21 +186,25 @@ def _md_to_rst(text: str) -> str:
             while i < len(lines) and lines[i].strip() != "$$":
                 math_lines.append("   " + lines[i])
                 i += 1
+            _new_block()
             out.extend([".. math::", "", *math_lines, ""])
             i += 1
             continue
         if line.startswith("# "):
-            title = line[2:].strip()
+            title = _md_inline_to_rst(line[2:].strip())
+            _new_block()
             out.extend([title, "=" * len(title), ""])
             i += 1
             continue
         if line.startswith("## "):
-            title = line[3:].strip()
+            title = _md_inline_to_rst(line[3:].strip())
+            _new_block()
             out.extend([title, "-" * len(title), ""])
             i += 1
             continue
         if line.startswith("### "):
-            title = line[4:].strip()
+            title = _md_inline_to_rst(line[4:].strip())
+            _new_block()
             out.extend([title, "^" * len(title), ""])
             i += 1
             continue
@@ -161,8 +216,7 @@ def _md_to_rst(text: str) -> str:
             prev_indent = len(prev) - len(prev_s)
             if (prev_s.startswith("- ") or prev_s.startswith("* ")) and indent_l > prev_indent:
                 out.append("")
-        converted = re.sub(r"\$([^$\n]+?)\$", r":math:`\1`", line)
-        out.append(converted)
+        out.append(_md_inline_to_rst(line))
         i += 1
     return "\n".join(out) + "\n"
 

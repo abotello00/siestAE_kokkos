@@ -3,7 +3,7 @@
 ## TheoryNode: theory.units_and_geometry
 
 All internal quantities in `siesta_kokkos` use **Hartree atomic units**:
-- Length: Bohr ($a_0 = 0.529177210903\text{ \AA}$)
+- Length: Bohr ($a_0 = 0.529177210903\text{ Å}$)
 - Energy: Hartree ($E_h = 27.211386245988\text{ eV} = 2\text{ Ry}$)
 - Electron charge $|e| = 1$, electron mass $m_e = 1$, reduced Planck constant $\hbar = 1$
 - Speed of light: $c = 1/\alpha \approx 137.035999084$
