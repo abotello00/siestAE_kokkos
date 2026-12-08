@@ -58,7 +58,7 @@ Scope: static single points (relaxation through Python with the analytical force
 | Observables | Analytical forces and stress (including grid-weight and multipole terms), eigenvalues, band structures, DOS, Mulliken moments |
 | Basis | SZ to TZP with SIESTA's energy shift and split norm, basis-enthalpy optimiser |
 | Interface | `siesta-kokkos` command for `.fdf` inputs, `Calculation`/`Results` Python API, `.FA`/`.EIG`/`.XV`/`.bands`/`.json` output |
-| Performance | OpenMP + threaded LAPACK; Si-216 (1944 orbitals) in 23 s on 20 cores; CUDA/HIP/SYCL builds with XC and the multipole Hartree (SCF and forces) on the device: low-symmetry Si-64 single point with forces 155 s -> 61 s on an H100 node |
+| Performance | OpenMP + threaded LAPACK; Si-216 (1944 orbitals) in 23 s on 20 cores; CUDA/HIP/SYCL builds with XC, the multipole Hartree (SCF and forces), grid density and potential matrix on the device: low-symmetry Si-64 single point with forces 95 s (18 host cores) -> 25 s on an H100 node |
 
 The validation status of each item, with the test that checks it against an external reference, is kept in
 [MEMORY.md](MEMORY.md); measured performance in [docs/design/known_bottlenecks.md](docs/design/known_bottlenecks.md).

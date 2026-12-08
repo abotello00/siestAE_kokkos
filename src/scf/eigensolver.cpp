@@ -307,9 +307,20 @@ void weighted_density_cplx(int rows, int n_states, const std::complex<double>* c
 /// 20-core Xeon E5-2640 v4, Si-8 (n = 72) eigensolve 0.009 s -> 0.216 s threaded.
 constexpr int kThreadedLapackMinDim = 256;
 
+/// Upper bound on the OpenBLAS threads of one dense eigenproblem: about one thread per 128 rows,
+/// at most 48. The tridiagonal reduction of ?syevd is memory bound; on a 2 x 96-core Genoa node
+/// Si-216 AE (n = 3888, 13 solves) took 38 s on 12 threads, 27 s on 24, 30 s on 96 and 218 s on
+/// 192 (both sockets).
+constexpr int kLapackRowsPerThread = 128;
+constexpr int kMaxLapackThreads = 48;
+
 /// OpenBLAS thread count to request for a dense problem of dimension `dim`.
 int lapack_threads_for(int dim) {
-    return dim >= kThreadedLapackMinDim ? core::HostExecSpace::concurrency() : 1;
+    if (dim < kThreadedLapackMinDim) {
+        return 1;
+    }
+    return std::min({core::HostExecSpace::concurrency(), std::max(2, dim / kLapackRowsPerThread),
+                     kMaxLapackThreads});
 }
 
 double fermi_occ(double eps, double mu, double beta) noexcept {

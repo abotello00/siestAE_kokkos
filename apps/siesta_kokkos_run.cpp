@@ -413,7 +413,7 @@ struct CLIScfFlags {
     bool profile_scf = false;
     bool audit_transfers = false;
     bool force_stream = false;
-    std::size_t grid_cache_bytes = 1024ULL * 1024ULL * 1024ULL;
+    std::size_t grid_cache_bytes = 0; // 0: automatic (grid::default_grid_cache_bytes)
     int stream_chunk_batches = 0;
 };
 

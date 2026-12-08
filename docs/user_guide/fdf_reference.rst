@@ -119,6 +119,21 @@ Basis and accuracy
      - ``auto``
      - Where the Hartree point loops (SCF and forces) run: ``auto`` (the GPU on GPU builds, else the host),
        ``host`` or ``device``. Python: ``hartree_backend``
+   * - ``SK.GridBackend``
+     - ``auto``
+     - Where the grid density and potential matrix run (collinear spin, LDA/GGA): ``auto`` (the GPU on GPU
+       builds when the batch orbitals fit the grid cache, else the host), ``host`` or ``device``. Python:
+       ``grid_backend``
+   * - ``SK.EwaldEta``
+     - automatic
+     - Ewald splitting parameter of periodic cells in 1/Bohr. Results do not depend on it, only the cost of
+       the Hartree solver. Python: ``ewald_eta``
+   * - ``SK.GridCacheMB``
+     - automatic
+     - Memory in MiB for caching the orbital values on the integration grid. Without the cache they are
+       re-evaluated in every density and potential-matrix call, and the GPU grid kernels need it. Default: a
+       quarter of the memory the job may use (physical memory or the Slurm/cgroup limit). Python:
+       ``grid_cache_mb``
    * - ``SK.FrozenCore``
      - ``F``
      - Freeze all core shells: their span stays occupied and the valence states are orthogonal to it

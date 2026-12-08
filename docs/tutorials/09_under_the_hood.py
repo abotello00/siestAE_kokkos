@@ -129,14 +129,14 @@ print(f"without symmetry: {len(off.kpoints):3d} k-points {off.n_grid_points:7d} 
 # ## GPUs
 #
 # The engine is written with Kokkos and builds for NVIDIA (`cmake --preset gpu-cuda`), AMD (`gpu-hip`) and
-# Intel (`gpu-sycl`) GPUs. In a GPU build the exchange-correlation kernels and the loops of the Hartree solver over
-# the grid points (in the SCF and in the forces) run on the GPU; `Settings(hartree_backend="host")` keeps the
-# Hartree solver on the CPU for comparison. The other grid operations and the diagonalisation run on the host.
-# The gain is largest where the Hartree solver dominates, in low-symmetry cells: a 64-atom silicon cell without
-# symmetry, with forces and stress, takes 61 s instead of 155 s on an H100 node, while small or symmetric cells
-# like this one gain little. With `profile=True` the timings split the Hartree time into the multipole
-# projection (`scf_hartree_project`), the point loops (`scf_hartree_points`) and the back-projection
-# (`scf_hartree_adjoint`). See *Performance* in the user guide.
+# Intel (`gpu-sycl`) GPUs. In a GPU build the exchange-correlation kernels, the loops of the Hartree solver
+# over the grid points (in the SCF and in the forces), the grid density and the potential matrix run on the
+# GPU; `Settings(hartree_backend="host", grid_backend="host")` keeps them on the CPU for comparison. The Becke
+# grid, the partition-weight forces and the diagonalisation run on the host. The gain is largest in
+# low-symmetry cells: a 64-atom silicon cell without symmetry, with forces and stress, takes 25 s instead of
+# 95 s on an H100 node, while small or symmetric cells like this one gain little. With `profile=True` the
+# timings split the Hartree time into the multipole projection (`scf_hartree_project`), the point loops
+# (`scf_hartree_points`) and the back-projection (`scf_hartree_adjoint`). See *Performance* in the user guide.
 #
 # ## Exercises
 #

@@ -4,6 +4,7 @@
  */
 
 #include "siesta_kokkos/grid/grid_kernels.hpp"
+#include "grid_device.hpp"
 #include "siesta_kokkos/core/constants.hpp"
 #include "siesta_kokkos/core/kokkos_ctx.hpp"
 #include "siesta_kokkos/core/math_utils.hpp"
@@ -16,15 +17,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 namespace siesta_kokkos::grid {
 
@@ -520,7 +526,7 @@ GridEvalContext build_grid_eval_context(const core::Structure& structure,
                                         const core::BasisData& basis,
                                         const core::SparsePattern& pattern, const BeckeGrid& grid,
                                         std::size_t max_cache_bytes, bool force_pinned_streaming,
-                                        int stream_chunk_batches) {
+                                        int stream_chunk_batches, bool device_kernels) {
     structure.validate();
     basis.validate();
     pattern.validate();
@@ -614,6 +620,12 @@ GridEvalContext build_grid_eval_context(const core::Structure& structure,
             });
     }
     Kokkos::fence();
+    // The device copy holds the orbitals (total_orbital_bytes) plus small edge tables; without room
+    // the density and potential matrix stay on the host.
+    if (device_kernels && cache_orbs &&
+        detail::device_memory_fits(ctx.total_orbital_bytes + ctx.total_orbital_bytes / 8)) {
+        ctx.device = detail::build_device_grid_cache(grid, ctx, pattern);
+    }
     return ctx;
 }
 
@@ -669,6 +681,15 @@ GridDensityResult compute_density_on_grid(const core::Structure& structure,
         }
     }
     if (grid.n_points == 0 || grid.batch_plan.n_batches == 0) {
+        return out;
+    }
+    if (detail::device_grid_supported(ctx, nspin, compute_tau, false)) {
+        detail::compute_density_device(*ctx->device, dm_sparse, nspin, out);
+        double ne = 0.0;
+        for (std::size_t p = 0; p < n_pts; ++p) {
+            ne += grid.weights[p] * (out.rho[p] + out.rho[n_pts + p]);
+        }
+        out.total_electrons = ne;
         return out;
     }
 
@@ -951,6 +972,267 @@ GridDensityResult compute_density_on_grid(const core::Structure& structure,
     return out;
 }
 
+namespace {
+
+/// Scatter tasks of the wave assembly (D-030): one task per (atom, chunk of at most
+/// \c kRowChunk of its orbitals), and per atom the batches in which it has active orbitals, in
+/// batch order.
+struct OwnerPlan {
+    static constexpr int kRowChunk = 16;
+    std::vector<std::int64_t> atom_ptr;
+    std::vector<std::int64_t> batches;
+    std::vector<std::int32_t> chunk_rows;
+    std::vector<std::array<std::int32_t, 2>> tasks;
+};
+
+OwnerPlan build_owner_plan(const GridEvalContext& ctx, const BeckeGrid& grid,
+                           const core::BasisData& basis, int n_atoms) {
+    const auto na = static_cast<std::size_t>(n_atoms);
+    OwnerPlan plan;
+    std::vector<std::int32_t> norb(na, 0);
+    for (const int ia : basis.atom_of_orb) {
+        ++norb[static_cast<std::size_t>(ia)];
+    }
+    std::vector<std::int64_t> last(na, -1);
+    std::vector<std::int64_t> count(na, 0);
+    const auto visit = [&](auto&& f) {
+        for (std::int64_t b = 0; b < grid.batch_plan.n_batches; ++b) {
+            const auto bu = static_cast<std::size_t>(b);
+            const auto o_beg = static_cast<std::size_t>(grid.batch_plan.batch_orb_offsets[bu]);
+            const auto& gf = ctx.batch_group_first[bu];
+            for (std::size_t g = 0; g + 1 < gf.size(); ++g) {
+                const auto mu = static_cast<std::size_t>(
+                    grid.batch_active_orbs[o_beg + static_cast<std::size_t>(gf[g])].orb_idx);
+                const auto ia = static_cast<std::size_t>(basis.atom_of_orb[mu]);
+                if (last[ia] != b) {
+                    last[ia] = b;
+                    f(ia, b);
+                }
+            }
+        }
+    };
+    visit([&](std::size_t ia, std::int64_t) { ++count[ia]; });
+    plan.atom_ptr.assign(na + 1, 0);
+    for (std::size_t ia = 0; ia < na; ++ia) {
+        plan.atom_ptr[ia + 1] = plan.atom_ptr[ia] + count[ia];
+    }
+    plan.batches.resize(static_cast<std::size_t>(plan.atom_ptr[na]));
+    std::vector<std::int64_t> pos(plan.atom_ptr.begin(), plan.atom_ptr.end() - 1);
+    std::fill(last.begin(), last.end(), -1);
+    visit([&](std::size_t ia, std::int64_t b) {
+        plan.batches[static_cast<std::size_t>(pos[ia]++)] = b;
+    });
+    plan.chunk_rows.assign(na, 1);
+    for (std::size_t ia = 0; ia < na; ++ia) {
+        if (count[ia] == 0 || norb[ia] == 0) {
+            continue;
+        }
+        const std::int32_t n_chunks = (norb[ia] + OwnerPlan::kRowChunk - 1) / OwnerPlan::kRowChunk;
+        plan.chunk_rows[ia] = (norb[ia] + n_chunks - 1) / n_chunks;
+        for (std::int32_t k = 0; k < n_chunks; ++k) {
+            plan.tasks.push_back({static_cast<std::int32_t>(ia), k});
+        }
+    }
+    return plan;
+}
+
+/**
+ * Wave assembly of per-batch dense matrices into CSR edges (D-030).
+ *
+ * Batches are taken in waves that fit a scratch budget. Inside a wave, \p compute(b, s) fills
+ * s[ch * n_act^2 + a * n_act + c] for every batch in parallel (one large GEMM per batch); then
+ * the edges are added by owner: the task of (atom I, orbital chunk) adds rows a of that chunk,
+ * all columns, batches in increasing order. Every edge has one writer and sees the batches in
+ * order, so the sum is deterministic and independent of the thread count and of the wave size.
+ */
+template <class Compute>
+void wave_assemble(const GridEvalContext& ctx, const BeckeGrid& grid, const core::BasisData& basis,
+                   const core::SparsePattern& pattern, const OwnerPlan& plan, int n_out,
+                   std::int64_t b_beg, std::int64_t b_end, std::vector<double>& out,
+                   Compute&& compute) {
+    const auto nnz_u = static_cast<std::size_t>(pattern.nnz);
+    const auto n_thr = static_cast<std::size_t>(std::max(1, core::HostExecSpace::concurrency()));
+    const std::size_t budget = std::max<std::size_t>(512ULL << 20, n_thr * (24ULL << 20));
+    const std::size_t max_wave = 8 * n_thr;
+    const auto n_act_of = [&](std::int64_t b) {
+        const auto bu = static_cast<std::size_t>(b);
+        return static_cast<std::size_t>(grid.batch_plan.batch_orb_offsets[bu + 1] -
+                                        grid.batch_plan.batch_orb_offsets[bu]);
+    };
+    std::vector<std::size_t> buf_off;
+    std::vector<double> buf;
+    std::int64_t ws = b_beg;
+    while (ws < b_end) {
+        buf_off.assign(1, 0);
+        std::int64_t we = ws;
+        while (we < b_end && buf_off.size() <= max_wave) {
+            const std::size_t na = n_act_of(we);
+            const std::size_t len = static_cast<std::size_t>(n_out) * na * na;
+            if (we > ws && (buf_off.back() + len) * sizeof(double) > budget) {
+                break;
+            }
+            buf_off.push_back(buf_off.back() + len);
+            ++we;
+        }
+        if (buf.size() < buf_off.back()) {
+            buf.resize(buf_off.back());
+        }
+        Kokkos::parallel_for(
+            "siesta_kokkos_wave_compute",
+            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(ws, we),
+            [&](const std::int64_t b) {
+                if (n_act_of(b) > 0) {
+                    compute(b, buf.data() + buf_off[static_cast<std::size_t>(b - ws)]);
+                }
+            });
+        Kokkos::fence();
+        Kokkos::parallel_for(
+            "siesta_kokkos_wave_scatter",
+            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(
+                0, static_cast<std::int64_t>(plan.tasks.size())),
+            [&](const std::int64_t t) {
+                const auto task = plan.tasks[static_cast<std::size_t>(t)];
+                const int ia = task[0];
+                const auto iau = static_cast<std::size_t>(ia);
+                const std::int32_t l_lo = task[1] * plan.chunk_rows[iau];
+                const std::int32_t l_hi = l_lo + plan.chunk_rows[iau];
+                const std::int64_t* first = plan.batches.data() + plan.atom_ptr[iau];
+                const std::int64_t* last = plan.batches.data() + plan.atom_ptr[iau + 1];
+                for (const std::int64_t* it = std::lower_bound(first, last, ws);
+                     it != last && *it < we; ++it) {
+                    const std::int64_t b = *it;
+                    const auto bu = static_cast<std::size_t>(b);
+                    const auto o_beg =
+                        static_cast<std::size_t>(grid.batch_plan.batch_orb_offsets[bu]);
+                    const std::size_t na = n_act_of(b);
+                    const double* s = buf.data() + buf_off[static_cast<std::size_t>(b - ws)];
+                    const auto& gf = ctx.batch_group_first[bu];
+                    const auto& pb = ctx.batch_pair_block[bu];
+                    const std::size_t ng = gf.size() - 1;
+                    for (std::size_t g1 = 0; g1 < ng; ++g1) {
+                        const auto mu0 = static_cast<std::size_t>(
+                            grid.batch_active_orbs[o_beg + static_cast<std::size_t>(gf[g1])]
+                                .orb_idx);
+                        if (basis.atom_of_orb[mu0] != ia) {
+                            continue;
+                        }
+                        for (std::int32_t a = gf[g1]; a < gf[g1 + 1]; ++a) {
+                            const auto mu = static_cast<std::size_t>(
+                                grid.batch_active_orbs[o_beg + static_cast<std::size_t>(a)]
+                                    .orb_idx);
+                            const std::int32_t li = ctx.orb_local[mu];
+                            if (li < l_lo || li >= l_hi) {
+                                continue;
+                            }
+                            const std::int64_t base = pattern.row_ptr[mu];
+                            const auto au = static_cast<std::size_t>(a);
+                            for (std::size_t g2 = 0; g2 < ng; ++g2) {
+                                const std::int32_t blk = pb[g1 * ng + g2];
+                                if (blk < 0) {
+                                    continue;
+                                }
+                                const auto bk = static_cast<std::size_t>(blk);
+                                const std::int32_t* row =
+                                    ctx.block_offsets.data() + ctx.block_start[bk] +
+                                    static_cast<std::size_t>(li) *
+                                        static_cast<std::size_t>(ctx.block_ncols[bk]);
+                                for (std::int32_t c = gf[g2]; c < gf[g2 + 1]; ++c) {
+                                    const auto nu = static_cast<std::size_t>(
+                                        grid.batch_active_orbs[o_beg + static_cast<std::size_t>(c)]
+                                            .orb_idx);
+                                    const std::int32_t off = row[ctx.orb_local[nu]];
+                                    if (off < 0) {
+                                        continue;
+                                    }
+                                    const auto e = static_cast<std::size_t>(base + off);
+                                    const std::size_t ac = au * na + static_cast<std::size_t>(c);
+                                    for (int ch = 0; ch < n_out; ++ch) {
+                                        out[static_cast<std::size_t>(ch) * nnz_u + e] +=
+                                            s[static_cast<std::size_t>(ch) * na * na + ac];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        Kokkos::fence();
+        ws = we;
+    }
+}
+
+} // namespace
+
+namespace {
+
+/// Smallest numeric memory limit along the cgroup path of this process (0 when none).
+std::size_t cgroup_memory_limit() {
+    std::ifstream in("/proc/self/cgroup");
+    if (!in) {
+        return 0;
+    }
+    std::size_t best = 0;
+    const auto consider = [&](const std::string& file) {
+        std::ifstream f(file);
+        std::string v;
+        if (f >> v && !v.empty() && v != "max" && std::isdigit(static_cast<unsigned char>(v[0]))) {
+            const std::size_t x = std::stoull(v);
+            // cgroup v1 reports "unlimited" as a huge page-rounded number.
+            if (x > 0 && x < (1ULL << 60) && (best == 0 || x < best)) {
+                best = x;
+            }
+        }
+    };
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto c1 = line.find(':');
+        const auto c2 = line.find(':', c1 + 1);
+        if (c1 == std::string::npos || c2 == std::string::npos) {
+            continue;
+        }
+        const std::string ctrl = line.substr(c1 + 1, c2 - c1 - 1);
+        std::string path = line.substr(c2 + 1);
+        std::string root;
+        std::string file;
+        if (ctrl.empty()) {
+            root = "/sys/fs/cgroup";
+            file = "memory.max";
+        } else if (ctrl.find("memory") != std::string::npos) {
+            root = "/sys/fs/cgroup/memory";
+            file = "memory.limit_in_bytes";
+        } else {
+            continue;
+        }
+        while (true) {
+            consider(root + path + "/" + file);
+            if (path.empty() || path == "/") {
+                break;
+            }
+            const auto slash = path.find_last_of('/');
+            path =
+                (slash == 0 || slash == std::string::npos) ? std::string{} : path.substr(0, slash);
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+std::size_t default_grid_cache_bytes() {
+    constexpr std::size_t kMin = 1ULL << 30;
+    std::size_t mem = 0;
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && page_size > 0) {
+        mem = static_cast<std::size_t>(pages) * static_cast<std::size_t>(page_size);
+    }
+    const std::size_t cg = cgroup_memory_limit();
+    if (cg > 0 && (mem == 0 || cg < mem)) {
+        mem = cg;
+    }
+    return std::max(kMin, mem / 4);
+}
+
 std::vector<double> assemble_potential_matrix(
     const core::Structure& structure, const std::vector<core::SpeciesData>& species,
     const core::BasisData& basis, const core::SparsePattern& pattern, const BeckeGrid& grid,
@@ -983,6 +1265,9 @@ std::vector<double> assemble_potential_matrix(
     if (grid.n_points == 0 || grid.batch_plan.n_batches == 0) {
         return vmat;
     }
+    if (detail::device_grid_supported(ctx, nspin, false, has_kw)) {
+        return detail::assemble_potential_matrix_device(*ctx->device, v_loc, grad_pot, nspin);
+    }
 
     const std::int64_t n_batches = grid.batch_plan.n_batches;
     const bool use_edges = (ctx != nullptr && ctx->n_batches == n_batches);
@@ -994,10 +1279,115 @@ std::vector<double> assemble_potential_matrix(
         orb_ptrs = build_orb_radial_ptrs(structure, species, basis);
     }
 
-    // Batches are split into a fixed number of contiguous blocks; each block accumulates its
-    // batches in order into a private copy of the sparse matrix, and the copies are summed in block
-    // order. The result is deterministic and independent of the thread count, and no per-batch
-    // contribution lists are stored (they reached GBs for long-range bases, D-022).
+    if (use_cached_orbs || use_streamed_orbs) {
+        // Wave assembly (D-030): per batch M = Phi Y^T (+ K = grad Phi (w k grad Phi)^T) as one
+        // GEMM, S(a, c) = M(a, c) + M(c, a) (+ K(a, c)), added to the edges by owner.
+        const OwnerPlan plan = build_owner_plan(*ctx, grid, basis, structure.n_atoms());
+        const int n_chunks = use_streamed_orbs ? ctx->stream_num_chunks : 1;
+        for (int chunk_idx = 0; chunk_idx < n_chunks; ++chunk_idx) {
+            StreamChunkBuffers sb;
+            std::int64_t b_beg = 0;
+            std::int64_t b_end = n_batches;
+            if (use_streamed_orbs) {
+                sb = stage_stream_chunk(structure, orb_ptrs, basis, grid, *ctx, chunk_idx,
+                                        has_grad || has_kw);
+                b_beg = sb.b_beg;
+                b_end = sb.b_end;
+            }
+            const auto compute = [&](std::int64_t b, double* s_out) {
+                const auto bu = static_cast<std::size_t>(b);
+                const std::int64_t p_beg = grid.batch_plan.batch_point_offsets[bu];
+                const auto np_u =
+                    static_cast<std::size_t>(grid.batch_plan.batch_point_offsets[bu + 1] - p_beg);
+                const auto na_u =
+                    static_cast<std::size_t>(grid.batch_plan.batch_orb_offsets[bu + 1] -
+                                             grid.batch_plan.batch_orb_offsets[bu]);
+                const auto n_act = static_cast<int>(na_u);
+                const auto n_p = static_cast<int>(np_u);
+                const double* phi_ptr = nullptr;
+                const double* grad_ptr = nullptr;
+                if (use_cached_orbs) {
+                    phi_ptr = ctx->phi_batches[bu].data();
+                    grad_ptr = ctx->grad_phi_batches[bu].data();
+                } else {
+                    const std::int64_t off =
+                        sb.local_phi_offsets[static_cast<std::size_t>(b - sb.b_beg)];
+                    phi_ptr = sb.phi + off;
+                    grad_ptr = sb.grad + 3 * off;
+                }
+                std::vector<double> y_b(na_u * np_u);
+                std::vector<double> m_b(na_u * na_u);
+                const std::size_t kd = 3 * np_u;
+                std::vector<double> g_mat;
+                std::vector<double> wg_mat;
+                std::vector<double> kt_b;
+                if (has_kw) {
+                    g_mat.resize(na_u * kd);
+                    wg_mat.resize(na_u * kd);
+                    kt_b.resize(na_u * na_u);
+                    for (std::size_t a = 0; a < na_u; ++a) {
+                        for (std::size_t d = 0; d < 3; ++d) {
+                            for (std::size_t p = 0; p < np_u; ++p) {
+                                g_mat[a * kd + d * np_u + p] =
+                                    grad_ptr[d * na_u * np_u + a * np_u + p];
+                            }
+                        }
+                    }
+                }
+                for (int s = 0; s < n_pot; ++s) {
+                    const std::size_t v_off = static_cast<std::size_t>(s) * n_pts;
+                    const std::size_t g_off = static_cast<std::size_t>(s) * 3 * n_pts;
+                    for (std::size_t a = 0; a < na_u; ++a) {
+                        for (std::size_t p = 0; p < np_u; ++p) {
+                            const std::size_t gp = static_cast<std::size_t>(p_beg) + p;
+                            double yval = 0.5 * v_loc[v_off + gp] * phi_ptr[a * np_u + p];
+                            if (has_grad) {
+                                yval += grad_pot[g_off + 0 * n_pts + gp] *
+                                            grad_ptr[0 * na_u * np_u + a * np_u + p] +
+                                        grad_pot[g_off + 1 * n_pts + gp] *
+                                            grad_ptr[1 * na_u * np_u + a * np_u + p] +
+                                        grad_pot[g_off + 2 * n_pts + gp] *
+                                            grad_ptr[2 * na_u * np_u + a * np_u + p];
+                            }
+                            y_b[a * np_u + p] = grid.weights[gp] * yval;
+                        }
+                    }
+                    gemm_nt(n_act, n_act, n_p, phi_ptr, n_p, y_b.data(), n_p, m_b.data(), n_act);
+                    if (has_kw) {
+                        for (std::size_t a = 0; a < na_u; ++a) {
+                            for (std::size_t d = 0; d < 3; ++d) {
+                                for (std::size_t p = 0; p < np_u; ++p) {
+                                    const std::size_t gp = static_cast<std::size_t>(p_beg) + p;
+                                    wg_mat[a * kd + d * np_u + p] = grid.weights[gp] *
+                                                                    k_weight_spin[v_off + gp] *
+                                                                    g_mat[a * kd + d * np_u + p];
+                                }
+                            }
+                        }
+                        gemm_nt(n_act, n_act, static_cast<int>(kd), g_mat.data(),
+                                static_cast<int>(kd), wg_mat.data(), static_cast<int>(kd),
+                                kt_b.data(), n_act);
+                    }
+                    double* so = s_out + static_cast<std::size_t>(s) * na_u * na_u;
+                    for (std::size_t a = 0; a < na_u; ++a) {
+                        for (std::size_t c = 0; c < na_u; ++c) {
+                            double v = m_b[a * na_u + c] + m_b[c * na_u + a];
+                            if (has_kw) {
+                                v += kt_b[a * na_u + c];
+                            }
+                            so[a * na_u + c] = v;
+                        }
+                    }
+                }
+            };
+            wave_assemble(*ctx, grid, basis, pattern, plan, n_pot, b_beg, b_end, vmat, compute);
+        }
+        return vmat;
+    }
+
+    // Without cached or streamed orbitals: batches are split into a fixed number of contiguous
+    // blocks; each block accumulates its batches in order into a private copy of the sparse matrix,
+    // and the copies are summed in block order (deterministic and independent of the thread count).
     const std::size_t acc_len = static_cast<std::size_t>(n_pot) * nnz_u;
     const std::int64_t n_blocks = vmat_block_count(n_batches, acc_len);
     std::vector<std::vector<double>> block_acc(static_cast<std::size_t>(n_blocks),
@@ -1363,7 +1753,55 @@ std::vector<double> assemble_kinetic_weighted_matrix(
         orb_ptrs = build_orb_radial_ptrs(structure, species, basis);
     }
 
-    // Accumulated per block of batches as in assemble_potential_matrix.
+    if (use_cached_orbs || use_streamed_orbs) {
+        // Wave assembly (D-030): per batch K = grad Phi (w k grad Phi)^T as one GEMM.
+        const OwnerPlan plan = build_owner_plan(*ctx, grid, basis, structure.n_atoms());
+        const int n_chunks = use_streamed_orbs ? ctx->stream_num_chunks : 1;
+        for (int chunk_idx = 0; chunk_idx < n_chunks; ++chunk_idx) {
+            StreamChunkBuffers sb;
+            std::int64_t b_beg = 0;
+            std::int64_t b_end = n_batches;
+            if (use_streamed_orbs) {
+                sb = stage_stream_chunk(structure, orb_ptrs, basis, grid, *ctx, chunk_idx, true);
+                b_beg = sb.b_beg;
+                b_end = sb.b_end;
+            }
+            const auto compute = [&](std::int64_t b, double* s_out) {
+                const auto bu = static_cast<std::size_t>(b);
+                const std::int64_t p_beg = grid.batch_plan.batch_point_offsets[bu];
+                const auto np_u =
+                    static_cast<std::size_t>(grid.batch_plan.batch_point_offsets[bu + 1] - p_beg);
+                const auto na_u =
+                    static_cast<std::size_t>(grid.batch_plan.batch_orb_offsets[bu + 1] -
+                                             grid.batch_plan.batch_orb_offsets[bu]);
+                const double* grad_ptr =
+                    use_cached_orbs
+                        ? ctx->grad_phi_batches[bu].data()
+                        : sb.grad +
+                              3 * sb.local_phi_offsets[static_cast<std::size_t>(b - sb.b_beg)];
+                const std::size_t kd = 3 * np_u;
+                std::vector<double> g_mat(na_u * kd);
+                std::vector<double> wg_mat(na_u * kd);
+                for (std::size_t a = 0; a < na_u; ++a) {
+                    for (std::size_t d = 0; d < 3; ++d) {
+                        for (std::size_t p = 0; p < np_u; ++p) {
+                            const std::size_t gp = static_cast<std::size_t>(p_beg) + p;
+                            const double gv = grad_ptr[d * na_u * np_u + a * np_u + p];
+                            g_mat[a * kd + d * np_u + p] = gv;
+                            wg_mat[a * kd + d * np_u + p] = grid.weights[gp] * k_weight[gp] * gv;
+                        }
+                    }
+                }
+                gemm_nt(static_cast<int>(na_u), static_cast<int>(na_u), static_cast<int>(kd),
+                        g_mat.data(), static_cast<int>(kd), wg_mat.data(), static_cast<int>(kd),
+                        s_out, static_cast<int>(na_u));
+            };
+            wave_assemble(*ctx, grid, basis, pattern, plan, 1, b_beg, b_end, dt_mat, compute);
+        }
+        return dt_mat;
+    }
+
+    // Without cached or streamed orbitals: per-block accumulators as in assemble_potential_matrix.
     const std::size_t acc_len = dt_mat.size();
     const std::int64_t n_blocks = vmat_block_count(n_batches, acc_len);
     std::vector<std::vector<double>> block_acc(static_cast<std::size_t>(n_blocks),

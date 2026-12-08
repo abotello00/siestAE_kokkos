@@ -281,6 +281,9 @@ void SCFConfig::validate() const {
     if (l_hartree < 0 || ewald_lmax < 0) {
         throw std::invalid_argument("SCFConfig multipole lmax values must be >= 0.");
     }
+    if (!(ewald_eta >= 0.0)) {
+        throw std::invalid_argument("SCFConfig ewald_eta must be >= 0 (0 = automatic).");
+    }
     if (relativistic_mode == RelativisticMode::ZoraSoc && nspin != 8) {
         throw std::invalid_argument("SCFConfig ZoraSoc requires nspin == 8.");
     }

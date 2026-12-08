@@ -141,18 +141,27 @@ pseudopotential error on representative small or symmetric cells, and for core-l
 With a GPU
 ----------
 
-In GPU builds the Hartree point loops of the SCF and of the forces run on the device (:doc:`performance`). On a
-Snellius H100 node (18 host cores), the low-symmetry Si-64 single point with forces and stress takes 61 s
-instead of 155 s on the same node without the GPU; the SCF Hartree drops from 75 s to 10 s and the Hartree
-forces from 24 s to 1 s. These are measured on different hardware from the laptop table above, so they are not
-a ratio to SIESTA, which has not been timed on that node. Small and symmetric cells gain little, because their
+In GPU builds the Hartree point loops of the SCF and of the forces, and the grid density and potential matrix,
+run on the device (:doc:`performance`). On a Snellius H100 node (18 host cores), the low-symmetry Si-64 single
+point (SZ) with forces and stress takes 25 s instead of 95 s on the same node without the GPU (155 s and 61 s
+before the improvements of D-029 and D-030); the SCF Hartree drops from 42 s to 6 s and the Hartree forces from
+25 s to 0.6 s. These are measured on different hardware from the laptop table above, so they are not a ratio to
+SIESTA, which has not been timed on that node. Small and symmetric cells gain little, because their grid and
 Hartree work is small.
+
+On many CPU cores
+-----------------
+
+On a full Snellius genoa node, a 216-atom silicon cell with one displaced atom (no symmetry), DZP, with forces
+and stress takes 1111 s on 12 cores and 324 s on 96, against 85 s and 32 s for SIESTA: 10-13x, on 12 to 192
+cores (:doc:`performance`).
 
 What will change
 ----------------
 
-The remaining cost of low-symmetry cells is now spread over several grid stages: on the H100, the
-partition-weight force derivatives (24 s), the Hartree solver (10 s), the Becke grid (7 s), the potential
-matrix (6 s) and the density (3 s), all but the Hartree solver on the host. Moving them to the GPU, and a
-faster Hartree algorithm for low-symmetry systems, are on the development plan (``docs/design/OPEN_ISSUES.md``,
-C1 and D1). This page will be updated with the measurements.
+The remaining cost of low-symmetry cells is now spread over several stages: on the H100, forces and stress
+(7 s, of which 3 s partition-weight derivatives on the host), the Hartree solver (6 s), the Becke grid (3 s,
+host) and the potential matrix (2 s); on many CPU cores, the Hartree point sums, which stop scaling beyond 48
+cores. Moving the remaining grid stages to the GPU, and a faster Hartree algorithm for low-symmetry systems, are
+on the development plan (``docs/design/OPEN_ISSUES.md``, C1 and D1). This page will be updated with the
+measurements.

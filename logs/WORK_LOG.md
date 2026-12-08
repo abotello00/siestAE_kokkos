@@ -270,3 +270,9 @@
 - **Result:** laptop Si-64 without symmetry 2317 -> 908 s (8 threads), 79x -> 31x SIESTA.
 - **Checks Run:** Sphinx `-W`.
 
+
+## 2026-12-07/08 — SSF Forces, Device Grid Kernels, Eta, Genoa Scaling (D-029, D-030)
+- **Objective:** user: retune the Ewald eta for the GPU; speed up the SSF weight forces (24 of 61 s on H100); move the grid build, potential matrix and density to the GPU (A100 or H100); scaling comparison with SIESTA on a genoa node, 12 -> 192 cores; increase the orbital cache.
+- **Done:** `contract_ssf_weight_gradients` (O(m k) per point); device density and potential matrix (`grid_device.{hpp,cpp}`, `grid_backend`, `device_memory_fits`); `ewald_eta` option and prefactor 2.25; wave assembly of the potential and ZORA kinetic matrices (`OwnerPlan`, `wave_assemble`; owner-computes variant tried and removed); `default_grid_cache_bytes` (cgroup aware) as the default cache; OpenBLAS thread cap; FDF `SK.GridBackend`, `SK.EwaldEta`, `SK.GridCacheMB` and Python settings; `bench_scaling.py`, `scaling_genoa.sbatch`, `bench_gpu.sbatch`; `bench_hartree_device.py` `--grid`, `--eta-scale`.
+- **Result:** H100 Si-64 no symmetry wall 61 -> 25 s (SSF 24 -> 3.1 s, Hartree 9.9 -> 6.4 s, density 3.4 -> 0.32 s, vmat 5.9 -> 2.4 s). Genoa Si-216: 2229 -> 1111 s (12 cores), 1220 -> 324 s (96 cores); SIESTA 85 / 32 s (13x / 10x). Energies unchanged.
+- **Checks Run:** laptop full C++ suite (47002 assertions, 61 cases, 2 skipped), new `[grid][ssf][fd]`, device-grid and `[grid][kernels][owner]` cases; Snellius H100 GPU test job (1382 assertions); parity UI tests (`tests/parity/test_user_interface.py`, `test_phase0_scaffold.py`); ruff, mypy.

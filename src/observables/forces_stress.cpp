@@ -280,9 +280,9 @@ ForceStressResult compute_variational_forces_and_stress(
     // comes from delta_rho (not tau_grad)! Look at multipole_hartree.cpp! Let's keep is_zora &&
     // !is_soc unchanged and for is_soc compute full tau_grad via a quick helper or orb_fs!
     out.stage_s[1] += lap();
-    const hartree::MultipoleHartreeForceData hf_prelim =
-        hartree_ptr->evaluate_with_forces(structure, grid, rho_tot, config, tau_grad,
-                                          is_zora && !is_soc, 0.0, free_cache_ptr, sym_map_ptr);
+    const hartree::MultipoleHartreeForceData hf_prelim = hartree_ptr->evaluate_with_forces(
+        structure, grid, rho_tot, config, tau_grad, is_zora && !is_soc, config.ewald_eta,
+        free_cache_ptr, sym_map_ptr);
     out.stage_s[2] += lap();
 
     std::vector<double> v_h_sym(n_pts, 0.0);
@@ -341,7 +341,7 @@ ForceStressResult compute_variational_forces_and_stress(
     const hartree::MultipoleHartreeForceData hf =
         is_soc
             ? hartree_ptr->evaluate_with_forces(structure, grid, rho_tot, config, orb_fs.tau_grad,
-                                                true, 0.0, free_cache_ptr, sym_map_ptr)
+                                                true, config.ewald_eta, free_cache_ptr, sym_map_ptr)
             : hf_prelim;
     out.stage_s[2] += lap();
     out.hartree_stage_s[0] = hf.eval.stage_s[1];
@@ -368,64 +368,32 @@ ForceStressResult compute_variational_forces_and_stress(
             e_zora_p + (hf.eval.v_free_grid[p] + v_h_sym[p]) * delta_rho[p] + xcres.exc_density[p];
     }
 
-    const std::int64_t n_chunks =
-        std::min<std::int64_t>(std::max<std::int64_t>(1, grid.n_points), 64);
-    struct ChunkSSF {
-        std::vector<std::array<double, 3>> f;
-        std::array<double, 9> raw_stress = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    };
-    std::vector<ChunkSSF> schunks(static_cast<std::size_t>(n_chunks));
-    for (auto& ch : schunks) {
-        ch.f.assign(nat_u, {0.0, 0.0, 0.0});
+    // Point coefficients: energy density times the quadrature weight without its SSF factor
+    std::vector<double> ssf_coeff(n_pts, 0.0);
+    for (std::size_t pu = 0; pu < n_pts; ++pu) {
+        const auto ia_ownu = static_cast<std::size_t>(grid.atom_of_point[pu]);
+        const auto iru = static_cast<std::size_t>(grid.rad_idx_of_point[pu]);
+        const auto iau = static_cast<std::size_t>(grid.ang_idx_of_point[pu]);
+        const double atom_scale =
+            (ia_ownu < grid.atom_weight_scale.size() && grid.atom_weight_scale[ia_ownu] > 0.0)
+                ? grid.atom_weight_scale[ia_ownu]
+                : 1.0;
+        ssf_coeff[pu] =
+            atom_scale * grid.atom_w_rad[ia_ownu][iru] * atom_leb[ia_ownu].weights[iau] * e_wt[pu];
     }
-
-    Kokkos::parallel_for(
-        "siesta_kokkos_ssf_forces",
-        Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0, n_chunks),
-        [&](const std::int64_t cid) {
-            auto& ch = schunks[static_cast<std::size_t>(cid)];
-            const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
-            const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
-
-            for (std::int64_t p = p_beg; p < p_end; ++p) {
-                const auto pu = static_cast<std::size_t>(p);
-                const int ia_owner = grid.atom_of_point[pu];
-                const auto ia_ownu = static_cast<std::size_t>(ia_owner);
-                const auto iru = static_cast<std::size_t>(grid.rad_idx_of_point[pu]);
-                const auto iau = static_cast<std::size_t>(grid.ang_idx_of_point[pu]);
-                const double atom_scale = (ia_ownu < grid.atom_weight_scale.size() &&
-                                           grid.atom_weight_scale[ia_ownu] > 0.0)
-                                              ? grid.atom_weight_scale[ia_ownu]
-                                              : 1.0;
-                const double w_no_ssf =
-                    atom_scale * grid.atom_w_rad[ia_ownu][iru] * atom_leb[ia_ownu].weights[iau];
-                const double coeff = w_no_ssf * e_wt[pu];
-                if (std::abs(coeff) < 1.0e-18) {
-                    continue;
-                }
-                const grid::SSFDerivativeResult ssf =
-                    grid::eval_ssf_weight_and_grad(structure, ia_owner, grid.coords[pu]);
-                for (std::size_t k = 0; k < nat_u; ++k) {
-                    ch.f[k][0] -= coeff * ssf.d_pos[k][0];
-                    ch.f[k][1] -= coeff * ssf.d_pos[k][1];
-                    ch.f[k][2] -= coeff * ssf.d_pos[k][2];
-                }
-                const double coeff_v = coeff / omega;
-                for (int al = 0; al < 3; ++al) {
-                    for (int be = 0; be < 3; ++be) {
-                        // SSFDerivativeResult::d_strain is row-major [3*al + be]; stress is
-                        // column-major [al + 3*be].
-                        ch.raw_stress[static_cast<std::size_t>(al + 3 * be)] +=
-                            coeff_v * ssf.d_strain[static_cast<std::size_t>(3 * al + be)];
-                    }
-                }
-            }
-        });
-    Kokkos::fence();
-
-    for (const auto& ch : schunks) {
-        add_forces(out.f_ssf_weight, ch.f);
-        add_stress(out.raw_stress_ssf_weight, ch.raw_stress);
+    const grid::SSFGradientSum ssf_sum =
+        grid::contract_ssf_weight_gradients(structure, grid, ssf_coeff);
+    for (std::size_t k = 0; k < nat_u; ++k) {
+        for (std::size_t x = 0; x < 3; ++x) {
+            out.f_ssf_weight[k][x] -= ssf_sum.d_pos[k][x];
+        }
+    }
+    for (int al = 0; al < 3; ++al) {
+        for (int be = 0; be < 3; ++be) {
+            // d_strain is row-major [3*al + be]; stress is column-major [al + 3*be].
+            out.raw_stress_ssf_weight[static_cast<std::size_t>(al + 3 * be)] +=
+                ssf_sum.d_strain[static_cast<std::size_t>(3 * al + be)] / omega;
+        }
     }
 
     // 6. Optional dispersion contribution

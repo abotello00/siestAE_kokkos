@@ -54,6 +54,13 @@ enum class GridTier : std::uint8_t {
     ReallyTight = 3   ///< Benchmark/reference convergence tier.
 };
 
+/// Execution space of the grid density and potential-matrix kernels (OPEN_ISSUES D1, D-029).
+enum class GridBackend : std::uint8_t {
+    Auto = 0,  ///< Device on GPU builds when the batch orbitals are cached, host otherwise.
+    Host = 1,  ///< Host batched BLAS-3 loops (bitwise reproducible).
+    Device = 2 ///< One team per batch on the default execution space, atomic matrix accumulation.
+};
+
 /// Execution space of the multipole Hartree point loops (OPEN_ISSUES C1/D1).
 enum class HartreeBackend : std::uint8_t {
     Auto = 0,  ///< Device on GPU builds, host (deterministic chunked loops) on CPU builds.
@@ -471,6 +478,10 @@ struct SCFConfig {
     int ewald_lmax = 6;
     /// Execution space of the Hartree point loops.
     HartreeBackend hartree_backend = HartreeBackend::Auto;
+    /// Execution space of the grid density and potential matrix (nspin 1/2, LDA/GGA).
+    GridBackend grid_backend = GridBackend::Auto;
+    /// Ewald splitting parameter \f$\eta\f$ in Bohr^-1 for periodic cells (0 = automatic).
+    double ewald_eta = 0.0;
     /// Exchange-correlation functional.
     XCFunctional xc_functional = XCFunctional::GgaPbe;
     /// Dispersion correction model.

@@ -223,3 +223,37 @@ Adding native `spglib` space/magnetic group symmetry (`enable_symmetry = true`: 
 - **Same build on an A100 node (`[measured]`, 18 AMD Rome host cores, job 30199066):** Si-64 SCF Hartree 99.5 / 15.4 s, Hartree-force points 26.8 / 1.48 s, SSF weight forces 29.8 s (host), wall 192.6 / 76.2 s; Si-8 wall 15.7 / 12.0 s; H2O 2.3 / 1.9 s. Energies host vs device within 5e-16 relative; all `[hartree]` tests pass.
 
 - **Remaining Si-64 costs on the device run (61 s):** SSF partition-weight force derivatives 24.0 s (host; `eval_ssf_weight_and_grad` loops over all pairs of nearby image centres per point; hoisting `SSFPrecomp` out of the point loop changed nothing, the pair loop is the cost), SCF Hartree 9.9 s, Becke grid 6.9 s, potential matrix 5.9 s, density 3.4 s, Hartree forces besides the point loop 2.0 s.
+
+## D-029: SSF Weight Forces and Device Grid Kernels (C1, D1) (2026-12-08)
+
+- **SSF weight forces:** per point, only the centres with a non-zero cell function and the switching-region pairs that touch them (`contract_ssf_weight_gradients`); H100 node host Si-64 **24.0 -> 3.1 s**.
+- **Device density and potential matrix** (`grid_backend`, `grid_device.cpp`): need the cached batch orbitals; with the 1 GiB cache of D-028 Si-64 (3.8 GB of orbitals) streamed and stayed on the host. With the D-030 cache (`[measured]`, H100 node, 18 Zen 4 host cores, Si-64 SZ no symmetry, 11 SCF iterations):
+
+| stage | SSF fix only (streamed, old eta, host grid) | cached, host grid | cached, device grid |
+|---|---|---|---|
+| total (`total_s`) | 34.8 s | 27.3 s | **23.2 s** (wall 25.0 s) |
+| SCF Hartree | 9.8 s | 6.5 s | 6.4 s |
+| potential matrix | 5.9 s | 4.2 s | 2.4 s |
+| density | 3.4 s | 2.4 s | 0.32 s |
+| forces and stress | 7.8 s | 7.4 s | 7.1 s (weights 3.1, Hartree 2.6) |
+| Becke grid | 2.8 s | 2.8 s | 2.8 s |
+
+  The D-028 baseline was 61 s wall (SSF weights 24 s). Si-8: device vmat 0.74 s vs 0.76 s host (no gain), density 0.11 vs 0.31 s.
+- **Remaining on the H100 (Si-64, 23 s):** forces and stress 7.1 s (SSF weights 3.1 s host, Hartree forces 2.6 s), SCF Hartree 6.4 s, Becke grid 2.8 s (host), potential matrix 2.4 s, free-atom ZORA 1.1 s.
+
+## D-030: Si-216 Scaling on a Genoa Node, 12 -> 192 Cores (C1, C4, C7) (2026-12-08)
+
+- **Setup:** Si-216 conventional supercell with one displaced atom (no symmetry), PBE DZP, Gamma, single point with forces and stress; SIESTA 5.4 (PSML PseudoDojo, 200 Ry, MPI ranks) vs siesta_kokkos (all-electron, OpenMP threads); `docs/design/bench_scaling.py`, `scripts/snellius/scaling_genoa.sbatch` (`--codes=skk` reruns only siesta_kokkos).
+- **Profile before:** potential matrix and ZORA kinetic matrix limited to ~3 threads (per-block accumulators capped at 256 MB, nnz ~ 9 M); orbitals streamed (1 GiB cache, Si-216 needs more) and re-evaluated in every call; eigensolve 218 s on 192 OpenBLAS threads vs 27 s on 24.
+- **Fixes:** wave assembly (deterministic, thread-count independent), automatic cache = a quarter of the usable memory (cgroup aware), OpenBLAS threads capped at min(dim/128, 48), eta prefactor 2.25. Laptop Si-64 (4 threads, 2 iterations): `scf_vmat` 17.2 s wave / 65.1 s owner-computes / 21.7 s block; ZORA matrices 11.2 / 32.0 / 21.3 s.
+- **Results (`[measured]`, wall s, energy -1706430.9170296 eV at every core count):**
+
+| cores | SIESTA | before | wave | wave + cache + eta | ratio to SIESTA |
+|---|---|---|---|---|---|
+| 12 | 85.3 | 2229 | 1558 | 1111 | 13x |
+| 24 | 53.2 | 1582 | 905 | 618 | 12x |
+| 48 | 35.5 | 1370 | 578 | 398 | 11x |
+| 96 | 31.6 | 1220 | 549 | 324 | 10x |
+| 192 | 43.6 | 1475 | 721 | 431 | 10x |
+
+- **Remaining:** Hartree point sum flat at ~128 s from 48 cores (memory bound), forces and stress ~70 s, eigensolve 143-155 s at 192 cores (both sockets; 29 s at 96). Both codes are slower on 192 than on 96 cores. SIESTA uses pseudopotentials on a uniform mesh, so the ratio is not like for like.

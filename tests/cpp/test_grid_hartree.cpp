@@ -256,6 +256,195 @@ TEST_CASE("SSF partition of unity and 4th-order FD position/strain derivatives",
     }
 }
 
+TEST_CASE("Device grid density and potential matrix reproduce the host loops",
+          "[grid][kernels][device]") {
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    cfg.grid_tier = GridTier::Light;
+
+    auto check = [&](const Structure& st, const std::vector<SpeciesData>& species, int nspin) {
+        const BasisData basis = gen.build_basis(st, species);
+        const SparsePattern pat = build_neighbor_pattern(st, basis);
+        BeckeGridGenerator grid_gen;
+        const BeckeGrid grid = grid_gen.build_becke_grid(st, basis, cfg);
+        const GridEvalContext ctx_host =
+            build_grid_eval_context(st, species, basis, pat, grid, 1ULL << 30, false, 0, false);
+        const GridEvalContext ctx_dev =
+            build_grid_eval_context(st, species, basis, pat, grid, 1ULL << 30, false, 0, true);
+        REQUIRE(ctx_dev.device != nullptr);
+        REQUIRE(ctx_host.device == nullptr);
+
+        const auto nnz_u = static_cast<std::size_t>(pat.nnz);
+        std::vector<double> dm(static_cast<std::size_t>(nspin) * nnz_u, 0.0);
+        for (int sp = 0; sp < nspin; ++sp) {
+            for (int mu = 0; mu < basis.n_orb; ++mu) {
+                for (std::int64_t e = pat.row_ptr[static_cast<std::size_t>(mu)];
+                     e < pat.row_ptr[static_cast<std::size_t>(mu + 1)]; ++e) {
+                    const auto eu = static_cast<std::size_t>(e);
+                    const int nu = static_cast<int>(pat.col_idx[eu]);
+                    const int n2 = pat.cell_shifts[3 * eu + 0] * pat.cell_shifts[3 * eu + 0] +
+                                   pat.cell_shifts[3 * eu + 1] * pat.cell_shifts[3 * eu + 1] +
+                                   pat.cell_shifts[3 * eu + 2] * pat.cell_shifts[3 * eu + 2];
+                    dm[static_cast<std::size_t>(sp) * nnz_u + eu] =
+                        (mu == nu && n2 == 0)
+                            ? 1.0 + 0.1 * sp
+                            : 0.04 * std::cos(static_cast<double>(mu + nu + 1 + sp)) *
+                                  std::exp(-0.2 * static_cast<double>(n2));
+                }
+            }
+        }
+        const GridDensityResult dh =
+            compute_density_on_grid(st, species, basis, pat, grid, dm, nspin, &ctx_host);
+        const GridDensityResult dd =
+            compute_density_on_grid(st, species, basis, pat, grid, dm, nspin, &ctx_dev);
+        auto max_abs = [](const std::vector<double>& v) {
+            double m = 0.0;
+            for (double x : v) {
+                m = std::max(m, std::abs(x));
+            }
+            return m;
+        };
+        auto max_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+            REQUIRE(a.size() == b.size());
+            double m = 0.0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                m = std::max(m, std::abs(a[i] - b[i]));
+            }
+            return m;
+        };
+        REQUIRE(max_diff(dh.rho, dd.rho) <= 1.0e-12 * std::max(1.0, max_abs(dh.rho)));
+        REQUIRE(max_diff(dh.grad_rho, dd.grad_rho) <=
+                1.0e-12 * std::max(1.0, max_abs(dh.grad_rho)));
+        REQUIRE(max_diff(dh.sigma, dd.sigma) <= 1.0e-12 * std::max(1.0, max_abs(dh.sigma)));
+        REQUIRE(std::abs(dh.total_electrons - dd.total_electrons) <= 1.0e-12 * dh.total_electrons);
+
+        const std::size_t n_pts = static_cast<std::size_t>(grid.n_points);
+        std::vector<double> v_loc(static_cast<std::size_t>(nspin) * n_pts, 0.0);
+        std::vector<double> grad_pot(static_cast<std::size_t>(3 * nspin) * n_pts, 0.0);
+        for (int sp = 0; sp < nspin; ++sp) {
+            for (std::size_t p = 0; p < n_pts; ++p) {
+                const auto& r = grid.coords[p];
+                const std::size_t g = static_cast<std::size_t>(sp) * 3 * n_pts;
+                v_loc[static_cast<std::size_t>(sp) * n_pts + p] =
+                    0.7 * std::sin(0.5 * r[0] + sp) + 0.3 * std::cos(0.4 * r[1]) - 0.2;
+                grad_pot[g + p] = 0.15 * std::cos(0.3 * r[0]);
+                grad_pot[g + n_pts + p] = -0.12 * std::sin(0.4 * r[1]);
+                grad_pot[g + 2 * n_pts + p] = 0.18 * std::cos(0.2 * r[2]);
+            }
+        }
+        for (bool gga : {false, true}) {
+            const std::vector<double> gp = gga ? grad_pot : std::vector<double>{};
+            const auto vh = assemble_potential_matrix(st, species, basis, pat, grid, v_loc, gp,
+                                                      nspin, &ctx_host);
+            const auto vd = assemble_potential_matrix(st, species, basis, pat, grid, v_loc, gp,
+                                                      nspin, &ctx_dev);
+            REQUIRE(max_diff(vh, vd) <= 1.0e-12 * std::max(1.0, max_abs(vh)));
+        }
+    };
+
+    const Structure h2o = make_h2o_structure(0.1);
+    const SpeciesData sp_o = gen.generate_species("O", 8, cfg);
+    const SpeciesData sp_h = gen.generate_species("H", 1, cfg);
+    check(h2o, {sp_o, sp_h}, 1);
+    check(h2o, {sp_o, sp_h}, 2);
+    Structure si = make_si_diamond_structure();
+    si.positions[1][0] += 0.07;
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    check(si, {sp_si}, 1);
+    check(si, {sp_si}, 2);
+}
+
+TEST_CASE("Wave-assembled potential and ZORA kinetic matrices reproduce the block accumulation",
+          "[grid][kernels][owner]") {
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    cfg.grid_tier = GridTier::Light;
+
+    auto check = [&](const Structure& st, BasisTier tier,
+                     const std::vector<std::pair<std::string, int>>& els) {
+        AllElectronSpeciesGenerator gen(BasisGenOptions{tier});
+        std::vector<SpeciesData> species;
+        for (const auto& [sym, z] : els) {
+            species.push_back(gen.generate_species(sym, z, cfg));
+        }
+        const BasisData basis = gen.build_basis(st, species);
+        const SparsePattern pat = build_neighbor_pattern(st, basis);
+        BeckeGridGenerator grid_gen;
+        const BeckeGrid grid = grid_gen.build_becke_grid(st, basis, cfg);
+        const GridEvalContext ctx_cache =
+            build_grid_eval_context(st, species, basis, pat, grid, 1ULL << 30, false, 0, false);
+        const GridEvalContext ctx_stream =
+            build_grid_eval_context(st, species, basis, pat, grid, 1ULL << 30, true, 7, false);
+        REQUIRE(ctx_cache.orbitals_cached);
+        REQUIRE(ctx_stream.use_pinned_streaming);
+
+        const std::size_t n_pts = static_cast<std::size_t>(grid.n_points);
+        auto max_abs = [](const std::vector<double>& v) {
+            double m = 0.0;
+            for (double x : v) {
+                m = std::max(m, std::abs(x));
+            }
+            return m;
+        };
+        auto max_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+            REQUIRE(a.size() == b.size());
+            double m = 0.0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                m = std::max(m, std::abs(a[i] - b[i]));
+            }
+            return m;
+        };
+        std::vector<double> k_w(n_pts, 0.0);
+        for (std::size_t p = 0; p < n_pts; ++p) {
+            const auto& r = grid.coords[p];
+            k_w[p] = 0.05 + 0.02 * std::sin(0.3 * r[0] + 0.2 * r[2]);
+        }
+        const auto dt_ref = assemble_kinetic_weighted_matrix(st, species, basis, pat, grid, k_w);
+        for (const GridEvalContext* ctx : {&ctx_cache, &ctx_stream}) {
+            const auto dt =
+                assemble_kinetic_weighted_matrix(st, species, basis, pat, grid, k_w, ctx);
+            REQUIRE(max_diff(dt, dt_ref) <= 1.0e-13 * std::max(1.0, max_abs(dt_ref)));
+        }
+
+        for (int nspin : {1, 2, 4}) {
+            const int n_pot = (nspin == 4) ? 4 : nspin;
+            std::vector<double> v_loc(static_cast<std::size_t>(n_pot) * n_pts, 0.0);
+            std::vector<double> grad_pot(static_cast<std::size_t>(3 * n_pot) * n_pts, 0.0);
+            std::vector<double> kw_spin(static_cast<std::size_t>(n_pot) * n_pts, 0.0);
+            for (int sp = 0; sp < n_pot; ++sp) {
+                const auto su = static_cast<std::size_t>(sp);
+                for (std::size_t p = 0; p < n_pts; ++p) {
+                    const auto& r = grid.coords[p];
+                    v_loc[su * n_pts + p] = 0.7 * std::sin(0.5 * r[0] + sp) - 0.2;
+                    grad_pot[su * 3 * n_pts + p] = 0.15 * std::cos(0.3 * r[0] + sp);
+                    grad_pot[su * 3 * n_pts + n_pts + p] = -0.12 * std::sin(0.4 * r[1]);
+                    grad_pot[su * 3 * n_pts + 2 * n_pts + p] = 0.18 * std::cos(0.2 * r[2]);
+                    kw_spin[su * n_pts + p] = 0.03 * (1.0 + sp) * std::cos(0.25 * r[1]);
+                }
+            }
+            for (int variant = 0; variant < 3; ++variant) {
+                const std::vector<double> gp = variant >= 1 ? grad_pot : std::vector<double>{};
+                const std::vector<double> kw = variant == 2 ? kw_spin : std::vector<double>{};
+                const auto ref = assemble_potential_matrix(st, species, basis, pat, grid, v_loc, gp,
+                                                           nspin, nullptr, kw);
+                for (const GridEvalContext* ctx : {&ctx_cache, &ctx_stream}) {
+                    const auto v = assemble_potential_matrix(st, species, basis, pat, grid, v_loc,
+                                                             gp, nspin, ctx, kw);
+                    REQUIRE(max_diff(v, ref) <= 1.0e-13 * std::max(1.0, max_abs(ref)));
+                }
+            }
+        }
+    };
+
+    check(make_h2o_structure(0.1), BasisTier::SZ, {{"O", 8}, {"H", 1}});
+    Structure si = make_si_diamond_structure();
+    si.positions[1][0] += 0.07;
+    check(si, BasisTier::DZP, {{"Si", 14}});
+}
+
 TEST_CASE(
     "Grid density conservation and LDA/GGA adjoint identity for molecule and periodic crystal",
     "[grid][kernels][adjoint]") {
@@ -716,4 +905,126 @@ TEST_CASE("Device Hartree force loops reproduce the host backend", "[hartree][de
     si.positions[1][2] -= 0.08;
     const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
     compare(si, {sp_si}, gen.build_basis(si, {sp_si}), cfg);
+}
+
+TEST_CASE("SSF weights and derivatives on a distorted two-species crystal", "[grid][ssf][fd]") {
+    // Rocksalt cell with Na/Cl (Becke size adjustment a != 0) and displaced atoms: exercises the
+    // neighbour-list gather, the core-unit exit and the pruned gradient.
+    const double a = 10.6;
+    Structure st;
+    st.pbc = {true, true, true};
+    st.cell = {a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a};
+    const double fr[8][3] = {{0, 0, 0},    {0, .5, .5}, {.5, 0, .5}, {.5, .5, 0},
+                             {.5, .5, .5}, {.5, 0, 0},  {0, .5, 0},  {0, 0, .5}};
+    for (int i = 0; i < 8; ++i) {
+        st.positions.push_back({fr[i][0] * a + 0.05 * std::sin(1.3 * i),
+                                fr[i][1] * a + 0.04 * std::cos(0.7 * i),
+                                fr[i][2] * a - 0.03 * std::sin(2.1 * i)});
+        st.species_indices.push_back(i < 4 ? 0 : 1);
+        st.atomic_numbers.push_back(i < 4 ? 11 : 17);
+    }
+    st.species_labels = {"Na", "Cl"};
+    const auto nat = static_cast<std::size_t>(st.n_atoms());
+
+    // Points on Lebedev shells around Na 0 and Cl 4 with fractional weights, plus one core point
+    const LebedevRule leb = lebedev_rule(50);
+    std::vector<std::pair<int, std::array<double, 3>>> pts;
+    for (int owner : {0, 4}) {
+        for (double r : {2.4, 3.2, 4.1}) {
+            for (int k = 0; k < leb.order && pts.size() < 12; k += 7) {
+                const auto ku = static_cast<std::size_t>(k);
+                const auto& ro = st.positions[static_cast<std::size_t>(owner)];
+                const std::array<double, 3> pt = {ro[0] + r * leb.coords[ku][0],
+                                                  ro[1] + r * leb.coords[ku][1],
+                                                  ro[2] + r * leb.coords[ku][2]};
+                const double w = eval_ssf_weight(st, owner, pt);
+                if (w > 1.0e-6 && w < 1.0 - 1.0e-6) {
+                    pts.emplace_back(owner, pt);
+                }
+            }
+        }
+    }
+    REQUIRE(pts.size() >= 6);
+    {
+        const auto& r0 = st.positions[0];
+        const std::array<double, 3> core_pt = {r0[0] + 0.1, r0[1] - 0.05, r0[2] + 0.07};
+        REQUIRE(eval_ssf_weight(st, 0, core_pt) == 1.0);
+        const auto d = eval_ssf_weight_and_grad(st, 0, core_pt);
+        REQUIRE(d.weight == 1.0);
+        for (const auto& v : d.d_pos) {
+            REQUIRE((v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0));
+        }
+    }
+
+    // h = 1e-5: some pair factors sit within ~1e-4 of the switching edge |nu| = a, where s(nu) is
+    // only finitely smooth, and a wider stencil straddles it.
+    const double h = 1.0e-5;
+    for (std::size_t ip = 0; ip < pts.size(); ip += 2) {
+        const int owner = pts[ip].first;
+        const auto& pt = pts[ip].second;
+        const auto ou = static_cast<std::size_t>(owner);
+        // Partition of unity over all atoms and their images: w of image I + T at r equals
+        // w of I at r - T.
+        double sum_w = 0.0;
+        for (int ia = 0; ia < st.n_atoms(); ++ia) {
+            for (int n1 = -1; n1 <= 1; ++n1) {
+                for (int n2 = -1; n2 <= 1; ++n2) {
+                    for (int n3 = -1; n3 <= 1; ++n3) {
+                        const std::array<double, 3> pr = {pt[0] - n1 * a, pt[1] - n2 * a,
+                                                          pt[2] - n3 * a};
+                        sum_w += eval_ssf_weight(st, ia, pr);
+                    }
+                }
+            }
+        }
+        REQUIRE(sum_w == Catch::Approx(1.0).margin(1.0e-13));
+
+        const auto d = eval_ssf_weight_and_grad(st, owner, pt);
+        REQUIRE(d.weight == Catch::Approx(eval_ssf_weight(st, owner, pt)).margin(1.0e-15));
+        const std::array<double, 3> u = {pt[0] - st.positions[ou][0], pt[1] - st.positions[ou][1],
+                                         pt[2] - st.positions[ou][2]};
+        std::array<double, 3> d_sum = {0.0, 0.0, 0.0};
+        for (std::size_t k = 0; k < nat; ++k) {
+            for (std::size_t x = 0; x < 3; ++x) {
+                d_sum[x] += d.d_pos[k][x];
+                auto eval_pos = [&](double step) {
+                    Structure sp = st;
+                    sp.positions[k][x] += step;
+                    const std::array<double, 3> rp = {sp.positions[ou][0] + u[0],
+                                                      sp.positions[ou][1] + u[1],
+                                                      sp.positions[ou][2] + u[2]};
+                    return eval_ssf_weight(sp, owner, rp);
+                };
+                const double fd = (-eval_pos(2.0 * h) + 8.0 * eval_pos(h) - 8.0 * eval_pos(-h) +
+                                   eval_pos(-2.0 * h)) /
+                                  (12.0 * h);
+                REQUIRE(std::abs(d.d_pos[k][x] - fd) <= 1.0e-9);
+            }
+        }
+        for (double v : d_sum) {
+            REQUIRE(std::abs(v) <= 1.0e-12);
+        }
+        for (std::size_t al = 0; al < 3; ++al) {
+            for (std::size_t be = 0; be < 3; ++be) {
+                auto eval_str = [&](double eps) {
+                    Structure sp = st;
+                    for (std::size_t col = 0; col < 3; ++col) {
+                        sp.cell[al + 3 * col] += eps * sp.cell[be + 3 * col];
+                    }
+                    for (auto& pos : sp.positions) {
+                        pos[al] += eps * pos[be];
+                    }
+                    const std::array<double, 3> rp = {sp.positions[ou][0] + u[0],
+                                                      sp.positions[ou][1] + u[1],
+                                                      sp.positions[ou][2] + u[2]};
+                    return eval_ssf_weight(sp, owner, rp);
+                };
+                const double hs = 1.0e-6; // strain moves atoms by up to a * hs
+                const double fd = (-eval_str(2.0 * hs) + 8.0 * eval_str(hs) - 8.0 * eval_str(-hs) +
+                                   eval_str(-2.0 * hs)) /
+                                  (12.0 * hs);
+                REQUIRE(std::abs(d.d_strain[3 * al + be] - fd) <= 1.0e-8);
+            }
+        }
+    }
 }

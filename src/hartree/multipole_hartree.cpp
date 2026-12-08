@@ -66,9 +66,12 @@ double choose_ewald_eta(const core::Structure& structure, double eta_override) {
     if (eta_override > 0.0) {
         return eta_override;
     }
+    // Prefactor 2.25 (D-030): the point-sum cost is minimal near 1.5x the classic
+    // 1.5 sqrt(pi) (n/Omega^2)^(1/6) on both backends (Si-64 PBE DZP, H100: Hartree 9.9 -> 6.3 s;
+    // 18 host cores: 76 -> 42 s; 2x and 3x were slower again).
     const double omega = structure.volume();
     const double n_at = static_cast<double>(structure.n_atoms());
-    return std::clamp(1.5 * std::sqrt(core::kPi) * std::pow(n_at / (omega * omega), 1.0 / 6.0),
+    return std::clamp(2.25 * std::sqrt(core::kPi) * std::pow(n_at / (omega * omega), 1.0 / 6.0),
                       0.15, 0.8);
 }
 

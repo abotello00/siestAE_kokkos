@@ -296,9 +296,15 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     prof.becke_grid_s += elapsed_s(t0);
 
     t0 = Clock::now();
+    const bool grid_on_device =
+        eff_cfg.grid_backend == core::GridBackend::Device ||
+        (eff_cfg.grid_backend == core::GridBackend::Auto &&
+         !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible);
     const grid::GridEvalContext grid_ctx = grid::build_grid_eval_context(
-        structure, species, basis, pattern, grid, options.grid_max_cache_bytes,
-        options.force_pinned_streaming, options.stream_chunk_batches);
+        structure, species, basis, pattern, grid,
+        options.grid_max_cache_bytes > 0 ? options.grid_max_cache_bytes
+                                         : grid::default_grid_cache_bytes(),
+        options.force_pinned_streaming, options.stream_chunk_batches, grid_on_device);
     grid.batch_plan.use_pinned_streaming = grid_ctx.use_pinned_streaming;
     prof.grid_context_s += elapsed_s(t0);
     prof.grid_orbitals_cached = grid_ctx.orbitals_cached;
@@ -468,8 +474,9 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         }
 
         tk = Clock::now();
-        const hartree::MultipoleHartreeResult hres = hartree_engine.evaluate(
-            structure, grid, rho_tot, eff_cfg, 0.0, &h_free0, true, multipole_sym.get());
+        const hartree::MultipoleHartreeResult hres =
+            hartree_engine.evaluate(structure, grid, rho_tot, eff_cfg, eff_cfg.ewald_eta, &h_free0,
+                                    true, multipole_sym.get());
         if (record_scf_timings) {
             prof.scf_hartree_s += elapsed_s(tk);
             prof.scf_hartree_project_s += hres.stage_s[0];

@@ -147,6 +147,20 @@ struct SSFPrecomp {
     std::vector<std::array<double, 3>> positions;
     std::vector<double> a_shift; // [i * n_atoms + j]
 
+    /// One neighbour image of an owner atom, sorted by distance R from it.
+    struct Neighbour {
+        double R = 0.0;
+        int atom = 0;
+        std::array<int, 3> n = {0, 0, 0}; // lattice shift of the image
+        std::array<double, 3> pos = {0.0, 0.0, 0.0};
+    };
+    /// Per owner atom: all other centres (molecules) or all images within kNeighbourRadius
+    /// (periodic), ascending in R; used to certify w == 1 (ssf_core_unit) and to gather the
+    /// centres near a point without enumerating all lattice shifts.
+    std::vector<std::vector<Neighbour>> neighbours;
+    bool neighbours_complete = false; // molecules: the lists hold every other centre
+    static constexpr double kNeighbourRadius = 40.0;
+
     explicit SSFPrecomp(const core::Structure& st)
         : is_periodic(st.is_periodic()), cell(st.cell),
           rec(is_periodic ? st.reciprocal_cell() : std::array<double, 9>{}), pbc(st.pbc),
@@ -170,8 +184,90 @@ struct SSFPrecomp {
                                          atomic_numbers[static_cast<std::size_t>(j)]);
             }
         }
+        build_neighbours();
+    }
+
+private:
+    void build_neighbours() {
+        neighbours.assign(static_cast<std::size_t>(n_atoms), {});
+        std::array<int, 3> n_half{0, 0, 0};
+        if (is_periodic) {
+            for (int alpha = 0; alpha < 3; ++alpha) {
+                if (pbc[static_cast<std::size_t>(alpha)]) {
+                    n_half[static_cast<std::size_t>(alpha)] =
+                        static_cast<int>(
+                            std::ceil(kNeighbourRadius * b_norms[static_cast<std::size_t>(alpha)] /
+                                      (2.0 * core::kPi))) +
+                        1;
+                }
+            }
+        } else {
+            neighbours_complete = true;
+        }
+        const auto& A = cell;
+        for (int o = 0; o < n_atoms; ++o) {
+            const auto& ro = positions[static_cast<std::size_t>(o)];
+            auto& list = neighbours[static_cast<std::size_t>(o)];
+            for (int k = 0; k < n_atoms; ++k) {
+                const auto& rk = positions[static_cast<std::size_t>(k)];
+                for (int n1 = -n_half[0]; n1 <= n_half[0]; ++n1) {
+                    for (int n2 = -n_half[1]; n2 <= n_half[1]; ++n2) {
+                        for (int n3 = -n_half[2]; n3 <= n_half[2]; ++n3) {
+                            if (k == o && n1 == 0 && n2 == 0 && n3 == 0) {
+                                continue;
+                            }
+                            const std::array<double, 3> p = {
+                                rk[0] + n1 * A[0] + n2 * A[3] + n3 * A[6],
+                                rk[1] + n1 * A[1] + n2 * A[4] + n3 * A[7],
+                                rk[2] + n1 * A[2] + n2 * A[5] + n3 * A[8]};
+                            const double dx = p[0] - ro[0];
+                            const double dy = p[1] - ro[1];
+                            const double dz = p[2] - ro[2];
+                            const double R = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            if (R < 1.0e-14 || (is_periodic && R > kNeighbourRadius)) {
+                                continue;
+                            }
+                            list.push_back({R, k, {n1, n2, n3}, p});
+                        }
+                    }
+                }
+            }
+            std::sort(list.begin(), list.end(),
+                      [](const Neighbour& a, const Neighbour& b) { return a.R < b.R; });
+        }
     }
 };
+
+// True only if every pair factor of the owner is exactly 1 (nu(owner, d) <= -a for all centres
+// d), so that w_owner == 1 with vanishing derivatives. Since |mu| <= 1, |a_shift| <= 0.5 and nu is
+// increasing in mu, a centre at distance R from the owner has nu <= -a whenever
+// R >= 2 r_self / 0.189 (mu <= 2 r_self / R - 1 <= -0.811); only nearer centres are tested. A
+// false return means "not certified" and the caller takes the general path.
+bool ssf_core_unit(const SSFPrecomp& pre, int owner_atom, const std::array<double, 3>& r_point) {
+    const auto& ro = pre.positions[static_cast<std::size_t>(owner_atom)];
+    const double dx0 = r_point[0] - ro[0];
+    const double dy0 = r_point[1] - ro[1];
+    const double dz0 = r_point[2] - ro[2];
+    const double r_self = std::sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+    const double r_safe = 10.6 * r_self + 1.0e-9;
+    for (const auto& nb : pre.neighbours[static_cast<std::size_t>(owner_atom)]) {
+        if (nb.R > r_safe) {
+            return true;
+        }
+        const double dx = r_point[0] - nb.pos[0];
+        const double dy = r_point[1] - nb.pos[1];
+        const double dz = r_point[2] - nb.pos[2];
+        const double d_r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const double mu = (r_self - d_r) / nb.R;
+        const double a_sd =
+            pre.a_shift[static_cast<std::size_t>(owner_atom * pre.n_atoms + nb.atom)];
+        const double nu = mu + a_sd * (1.0 - mu * mu);
+        if (nu > -kSsfA) {
+            return false;
+        }
+    }
+    return pre.neighbours_complete;
+}
 
 struct SSFCenter {
     int orig_atom = 0;
@@ -197,6 +293,60 @@ std::vector<SSFCenter> gather_ssf_centers_fast(const SSFPrecomp& pre, int owner_
     const double dy0 = r_point[1] - ro[1];
     const double dz0 = r_point[2] - ro[2];
     const double r_self = std::sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+
+    // From the owner's sorted neighbour list: the nearest centre lies within 2 r_self of the
+    // owner, and the centres within r_cut of the point within r_self + r_cut. The selection is
+    // put in the order of the lattice enumeration below (atom, then shifts ascending), so the
+    // products over centres are formed in the same order.
+    {
+        const auto& list = pre.neighbours[static_cast<std::size_t>(owner_atom)];
+        double r_min = r_self;
+        for (const auto& nb : list) {
+            if (nb.R > 2.0 * r_self) {
+                break;
+            }
+            const double dx = r_point[0] - nb.pos[0];
+            const double dy = r_point[1] - nb.pos[1];
+            const double dz = r_point[2] - nb.pos[2];
+            r_min = std::min(r_min, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        const double r_cut = std::max(14.0, 3.5 * r_min + 12.0);
+        if (r_self + r_cut < SSFPrecomp::kNeighbourRadius) {
+            struct Sel {
+                int atom;
+                std::array<int, 3> n;
+                std::array<double, 3> pos;
+            };
+            std::vector<Sel> sel;
+            sel.push_back({owner_atom, {0, 0, 0}, ro});
+            const double r_cut2 = r_cut * r_cut;
+            const double r_reach = r_self + r_cut;
+            for (const auto& nb : list) {
+                if (nb.R > r_reach) {
+                    break;
+                }
+                const double dx = r_point[0] - nb.pos[0];
+                const double dy = r_point[1] - nb.pos[1];
+                const double dz = r_point[2] - nb.pos[2];
+                if ((dx * dx + dy * dy + dz * dz) <= r_cut2) {
+                    sel.push_back({nb.atom, nb.n, nb.pos});
+                }
+            }
+            std::sort(sel.begin(), sel.end(), [](const Sel& a, const Sel& b) {
+                return std::tie(a.atom, a.n[0], a.n[1], a.n[2]) <
+                       std::tie(b.atom, b.n[0], b.n[1], b.n[2]);
+            });
+            centers.reserve(sel.size());
+            self_idx = -1;
+            for (const auto& c : sel) {
+                if (c.atom == owner_atom && c.n[0] == 0 && c.n[1] == 0 && c.n[2] == 0) {
+                    self_idx = static_cast<int>(centers.size());
+                }
+                centers.push_back({c.atom, c.pos});
+            }
+            return centers;
+        }
+    }
 
     const auto& rec = pre.rec;
     const auto& A = pre.cell;
@@ -276,6 +426,9 @@ std::vector<SSFCenter> gather_ssf_centers_fast(const SSFPrecomp& pre, int owner_
 
 double eval_ssf_weight_fast(const SSFPrecomp& pre, int owner_atom,
                             const std::array<double, 3>& r_point) {
+    if (ssf_core_unit(pre, owner_atom, r_point)) {
+        return 1.0;
+    }
     if (pre.is_periodic) {
         const int n_atoms = pre.n_atoms;
         const auto& ro = pre.positions[static_cast<std::size_t>(owner_atom)];
@@ -468,35 +621,76 @@ double eval_ssf_weight(const core::Structure& structure, int owner_atom,
     return eval_ssf_weight_fast(pre, owner_atom, r_point);
 }
 
-SSFDerivativeResult eval_ssf_weight_and_grad(const core::Structure& structure, int owner_atom,
-                                             const std::array<double, 3>& r_point) {
-    SSFDerivativeResult out;
-    const int n_atoms = structure.n_atoms();
-    out.d_pos.assign(static_cast<std::size_t>(n_atoms), {0.0, 0.0, 0.0});
+namespace {
 
-    const SSFPrecomp pre(structure);
+// Quantities of one centre pair in canonical order (lo < hi): screening factor of lo against hi
+// and d s_lohi / d mu (the factor of hi against lo is 1 - s_lohi).
+struct SSFPairTerm {
+    bool valid = false;
+    double R = 0.0;
+    double mu = 0.0;
+    double nu = 0.0;
+    double s_lohi = 1.0;
+    double ds_dmu = 0.0;
+    std::array<double, 3> u = {0.0, 0.0, 0.0};
+};
+
+SSFPairTerm ssf_pair_term(const SSFPrecomp& pre, const std::vector<SSFCenter>& centers,
+                          const std::vector<double>& dist_r, std::size_t lo, std::size_t hi) {
+    SSFPairTerm t;
+    t.u = {centers[lo].pos[0] - centers[hi].pos[0], centers[lo].pos[1] - centers[hi].pos[1],
+           centers[lo].pos[2] - centers[hi].pos[2]};
+    t.R = std::sqrt(t.u[0] * t.u[0] + t.u[1] * t.u[1] + t.u[2] * t.u[2]);
+    if (t.R < 1.0e-14) {
+        return t;
+    }
+    t.valid = true;
+    t.mu = (dist_r[lo] - dist_r[hi]) / t.R;
+    const double a_cd = pre.a_shift[static_cast<std::size_t>(centers[lo].orig_atom * pre.n_atoms +
+                                                             centers[hi].orig_atom)];
+    t.nu = t.mu + a_cd * (1.0 - t.mu * t.mu);
+    double ds_dnu = 0.0;
+    t.s_lohi = ssf_s_and_deriv(t.nu, ds_dnu);
+    t.ds_dmu = ds_dnu * (1.0 - 2.0 * a_cd * t.mu);
+    return t;
+}
+
+// SSF weight of owner_atom at r_point; adds c_w * d w / d R_K to d_pos_acc[K] and
+// c_w * d w / d eps_{al,be} to strain_acc[3 al + be].
+//
+// Only centres with a non-zero cell function P_c, and the pairs in the switching region that touch
+// them, contribute: a centre with an exactly zero factor (nu >= a) has P_c = 0 and no derivative.
+// Each P_c is the product over partners in ascending order, as in the dense formulation.
+double ssf_weight_grad_accumulate(const SSFPrecomp& pre, int owner_atom,
+                                  const std::array<double, 3>& r_point, double c_w,
+                                  std::array<double, 3>* d_pos_acc, double* strain_acc) {
+    if (ssf_core_unit(pre, owner_atom, r_point)) {
+        return 1.0;
+    }
     int self_idx = 0;
     const auto centers = gather_ssf_centers_fast(pre, owner_atom, r_point, self_idx);
     const std::size_t m = centers.size();
     if (m <= 1) {
-        out.weight = 1.0;
-        return out;
+        return 1.0;
     }
 
     std::vector<std::array<double, 3>> rp_diff(m);
     std::vector<double> dist_r(m, 0.0);
+    std::size_t closest = 0;
     for (std::size_t c = 0; c < m; ++c) {
         rp_diff[c] = {r_point[0] - centers[c].pos[0], r_point[1] - centers[c].pos[1],
                       r_point[2] - centers[c].pos[2]};
         dist_r[c] = std::sqrt(rp_diff[c][0] * rp_diff[c][0] + rp_diff[c][1] * rp_diff[c][1] +
                               rp_diff[c][2] * rp_diff[c][2]);
+        if (dist_r[c] < dist_r[closest]) {
+            closest = c;
+        }
     }
+    const auto self_u = static_cast<std::size_t>(self_idx);
 
-    // Exact core-sphere fast-exit: if nu(self, d) <= -kSsfA for every neighbor d, then
-    // s(self, d) == 1, s(d, self) == 0, s'(nu) == 0, so w_self == 1 identically and all
-    // position/strain derivatives vanish.
+    // Exact core-sphere exit: nu(self, d) <= -a for every neighbour d gives w_self == 1 with
+    // vanishing derivatives.
     {
-        const std::size_t self_u = static_cast<std::size_t>(self_idx);
         bool core_unit = true;
         for (std::size_t d = 0; d < m; ++d) {
             if (d == self_u) {
@@ -519,57 +713,50 @@ SSFDerivativeResult eval_ssf_weight_and_grad(const core::Structure& structure, i
             }
         }
         if (core_unit) {
-            out.weight = 1.0;
-            return out;
+            return 1.0;
         }
     }
 
-    std::vector<double> P(m, 1.0);
-    // Keep factor product excluding zero count for safe division-free adjoints
-    std::vector<double> nz_prod(m, 1.0);
-    std::vector<int> zero_cnt(m, 0);
-    std::vector<double> pair_mu(m * m, 0.0);
-    std::vector<double> pair_nu(m * m, 0.0);
-    std::vector<double> pair_R(m * m, 0.0);
-    std::vector<double> pair_s_cd(m * m, 1.0);
-    std::vector<double> pair_ds_cd(m * m, 0.0);
+    auto factor_of = [](std::size_t c, std::size_t lo, const SSFPairTerm& t) {
+        return (c == lo) ? t.s_lohi : 1.0 - t.s_lohi;
+    };
 
+    // Cell functions. A centre whose factor against the closest centre is exactly zero has
+    // P_c == 0 (screened); the others get the full product, stopping at an exact zero.
+    std::vector<double> P(m, 0.0);
+    std::vector<char> active(m, 0); // P_c computed without a factor <= 1e-30
     for (std::size_t c = 0; c < m; ++c) {
-        for (std::size_t d = c + 1; d < m; ++d) {
-            const double ux = centers[c].pos[0] - centers[d].pos[0];
-            const double uy = centers[c].pos[1] - centers[d].pos[1];
-            const double uz = centers[c].pos[2] - centers[d].pos[2];
-            const double Rcd = std::sqrt(ux * ux + uy * uy + uz * uz);
-            if (Rcd < 1.0e-14) {
+        if (c != closest) {
+            const std::size_t lo = std::min(c, closest);
+            const std::size_t hi = std::max(c, closest);
+            const SSFPairTerm t = ssf_pair_term(pre, centers, dist_r, lo, hi);
+            if (t.valid && factor_of(c, lo, t) == 0.0) {
                 continue;
             }
-            const double mu = (dist_r[c] - dist_r[d]) / Rcd;
-            const double a_cd = pre.a_shift[static_cast<std::size_t>(
-                centers[c].orig_atom * pre.n_atoms + centers[d].orig_atom)];
-            const double nu = mu + a_cd * (1.0 - mu * mu);
-            double ds_dnu = 0.0;
-            const double s_cd = ssf_s_and_deriv(nu, ds_dnu);
-            const double s_dc = 1.0 - s_cd;
-            pair_mu[c * m + d] = mu;
-            pair_nu[c * m + d] = nu;
-            pair_R[c * m + d] = Rcd;
-            pair_s_cd[c * m + d] = s_cd;
-            pair_ds_cd[c * m + d] = ds_dnu * (1.0 - 2.0 * a_cd * mu);
-
-            P[c] *= s_cd;
-            if (s_cd > 1.0e-30) {
-                nz_prod[c] *= s_cd;
-            } else {
-                zero_cnt[c] += 1;
+        }
+        double p = 1.0;
+        int zero_cnt = 0;
+        for (std::size_t d = 0; d < m; ++d) {
+            if (d == c) {
+                continue;
             }
-
-            P[d] *= s_dc;
-            if (s_dc > 1.0e-30) {
-                nz_prod[d] *= s_dc;
-            } else {
-                zero_cnt[d] += 1;
+            const std::size_t lo = std::min(c, d);
+            const std::size_t hi = std::max(c, d);
+            const SSFPairTerm t = ssf_pair_term(pre, centers, dist_r, lo, hi);
+            if (!t.valid) {
+                continue;
+            }
+            const double f = factor_of(c, lo, t);
+            p *= f;
+            if (!(f > 1.0e-30)) {
+                ++zero_cnt;
+                if (f == 0.0) {
+                    break;
+                }
             }
         }
+        P[c] = p;
+        active[c] = static_cast<char>(zero_cnt == 0);
     }
 
     double sum_P = 0.0;
@@ -577,109 +764,154 @@ SSFDerivativeResult eval_ssf_weight_and_grad(const core::Structure& structure, i
         sum_P += val;
     }
     if (sum_P <= 0.0) {
-        return out;
+        return 0.0;
     }
-    const double w_self = P[static_cast<std::size_t>(self_idx)] / sum_P;
-    out.weight = w_self;
-
-    std::vector<double> bar_P(m, 0.0);
-    for (std::size_t c = 0; c < m; ++c) {
-        const double ind = (static_cast<int>(c) == self_idx) ? 1.0 : 0.0;
-        bar_P[c] = (ind - w_self) / sum_P;
+    const double w_self = P[self_u] / sum_P;
+    if (d_pos_acc == nullptr && strain_acc == nullptr) {
+        return w_self;
     }
 
-    auto prod_without = [&](std::size_t c, double s_val) -> double {
-        if (zero_cnt[c] > 0) {
-            return 0.0; // Other zero factor dominates (active pair has |mu| < a => s_val > 0)
-        }
-        return (s_val > 1.0e-12) ? (P[c] / s_val) : 0.0;
+    auto bar_P = [&](std::size_t c) { return ((c == self_u) ? 1.0 - w_self : -w_self) / sum_P; };
+    // P_c without its factor s against one partner (zero unless c is active)
+    auto prod_without = [&](std::size_t c, double s_val) {
+        return (active[c] != 0 && s_val > 1.0e-12) ? (P[c] / s_val) : 0.0;
     };
 
     std::vector<double> bar_r(m, 0.0);
-    const auto& r_owner = centers[static_cast<std::size_t>(self_idx)].pos;
+    const auto& r_owner = centers[self_u].pos;
+    const auto ao = static_cast<std::size_t>(owner_atom);
 
-    for (std::size_t c = 0; c < m; ++c) {
-        for (std::size_t d = c + 1; d < m; ++d) {
-            const double Rcd = pair_R[c * m + d];
-            const double mu = pair_mu[c * m + d];
-            const double nu = pair_nu[c * m + d];
-            if (Rcd < 1.0e-14 || std::abs(nu) >= kSsfA) {
+    for (std::size_t a = 0; a < m; ++a) {
+        if (active[a] == 0) {
+            continue;
+        }
+        for (std::size_t d = 0; d < m; ++d) {
+            if (d == a || (active[d] != 0 && d < a)) {
+                continue; // pairs of two active centres once, from the smaller index
+            }
+            const std::size_t lo = std::min(a, d);
+            const std::size_t hi = std::max(a, d);
+            const SSFPairTerm t = ssf_pair_term(pre, centers, dist_r, lo, hi);
+            if (!t.valid || std::abs(t.nu) >= kSsfA) {
                 continue;
             }
-            const double s_cd = pair_s_cd[c * m + d];
-            const double s_dc = 1.0 - s_cd;
-            const double dsdm = pair_ds_cd[c * m + d]; // d(s(mu))/dmu = d(s(-mu))/d(-mu)
-            // Note: s_dc = s(-mu), so d(s_dc)/dmu = -s'(-mu) = -dsdm (since s' is even in mu)
-            const double p_c_no_d =
-                (s_cd > 1.0e-12 && zero_cnt[c] == 0) ? prod_without(c, s_cd) : 0.0;
-            const double p_d_no_c =
-                (s_dc > 1.0e-12 && zero_cnt[d] == 0) ? prod_without(d, s_dc) : 0.0;
-
-            const double bar_mu = (bar_P[c] * p_c_no_d - bar_P[d] * p_d_no_c) * dsdm;
-            bar_r[c] += bar_mu / Rcd;
-            bar_r[d] -= bar_mu / Rcd;
-            const double bar_R = -bar_mu * mu / Rcd;
-
-            const double ux = centers[c].pos[0] - centers[d].pos[0];
-            const double uy = centers[c].pos[1] - centers[d].pos[1];
-            const double uz = centers[c].pos[2] - centers[d].pos[2];
-            const double h_coeff = bar_R / Rcd;
-            const double hx = h_coeff * ux;
-            const double hy = h_coeff * uy;
-            const double hz = h_coeff * uz;
-
-            const auto ac = static_cast<std::size_t>(centers[c].orig_atom);
-            const auto ad = static_cast<std::size_t>(centers[d].orig_atom);
-            out.d_pos[ac][0] += hx;
-            out.d_pos[ac][1] += hy;
-            out.d_pos[ac][2] += hz;
-            out.d_pos[ad][0] -= hx;
-            out.d_pos[ad][1] -= hy;
-            out.d_pos[ad][2] -= hz;
-
-            const std::array<double, 3> hvec = {hx, hy, hz};
-            const std::array<double, 3> uvec = {ux, uy, uz};
-            for (int alpha = 0; alpha < 3; ++alpha) {
-                for (int beta = 0; beta < 3; ++beta) {
-                    out.d_strain[static_cast<std::size_t>(3 * alpha + beta)] +=
-                        hvec[static_cast<std::size_t>(alpha)] *
-                        uvec[static_cast<std::size_t>(beta)];
+            const double s_lohi = t.s_lohi;
+            const double s_hilo = 1.0 - s_lohi;
+            const double bar_mu =
+                (bar_P(lo) * prod_without(lo, s_lohi) - bar_P(hi) * prod_without(hi, s_hilo)) *
+                t.ds_dmu;
+            bar_r[lo] += bar_mu / t.R;
+            bar_r[hi] -= bar_mu / t.R;
+            const double h_coeff = c_w * (-bar_mu * t.mu / t.R) / t.R;
+            const std::array<double, 3> hvec = {h_coeff * t.u[0], h_coeff * t.u[1],
+                                                h_coeff * t.u[2]};
+            if (d_pos_acc != nullptr) {
+                const auto al = static_cast<std::size_t>(centers[lo].orig_atom);
+                const auto ah = static_cast<std::size_t>(centers[hi].orig_atom);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    d_pos_acc[al][k] += hvec[k];
+                    d_pos_acc[ah][k] -= hvec[k];
+                }
+            }
+            if (strain_acc != nullptr) {
+                for (std::size_t al = 0; al < 3; ++al) {
+                    for (std::size_t be = 0; be < 3; ++be) {
+                        strain_acc[3 * al + be] += hvec[al] * t.u[be];
+                    }
                 }
             }
         }
     }
 
-    const auto ao = static_cast<std::size_t>(owner_atom);
     for (std::size_t c = 0; c < m; ++c) {
-        if (dist_r[c] < 1.0e-14 || std::abs(bar_r[c]) == 0.0) {
+        if (dist_r[c] < 1.0e-14 || bar_r[c] == 0.0) {
             continue;
         }
-        const double g_coeff = bar_r[c] / dist_r[c];
-        const double gx = g_coeff * rp_diff[c][0];
-        const double gy = g_coeff * rp_diff[c][1];
-        const double gz = g_coeff * rp_diff[c][2];
-
-        const auto ac = static_cast<std::size_t>(centers[c].orig_atom);
-        out.d_pos[ao][0] += gx;
-        out.d_pos[ao][1] += gy;
-        out.d_pos[ao][2] += gz;
-        out.d_pos[ac][0] -= gx;
-        out.d_pos[ac][1] -= gy;
-        out.d_pos[ac][2] -= gz;
-
-        // Under strain (I+eps): r_p - R_c = u_p + (I+eps)(R_owner - R_c)
-        const std::array<double, 3> gvec = {gx, gy, gz};
-        const std::array<double, 3> oc = {r_owner[0] - centers[c].pos[0],
-                                          r_owner[1] - centers[c].pos[1],
-                                          r_owner[2] - centers[c].pos[2]};
-        for (int alpha = 0; alpha < 3; ++alpha) {
-            for (int beta = 0; beta < 3; ++beta) {
-                out.d_strain[static_cast<std::size_t>(3 * alpha + beta)] +=
-                    gvec[static_cast<std::size_t>(alpha)] * oc[static_cast<std::size_t>(beta)];
+        const double g_coeff = c_w * bar_r[c] / dist_r[c];
+        const std::array<double, 3> gvec = {g_coeff * rp_diff[c][0], g_coeff * rp_diff[c][1],
+                                            g_coeff * rp_diff[c][2]};
+        if (d_pos_acc != nullptr) {
+            const auto ac = static_cast<std::size_t>(centers[c].orig_atom);
+            for (std::size_t k = 0; k < 3; ++k) {
+                d_pos_acc[ao][k] += gvec[k];
+                d_pos_acc[ac][k] -= gvec[k];
+            }
+        }
+        if (strain_acc != nullptr) {
+            // Under strain (I+eps): r_p - R_c = u_p + (I+eps)(R_owner - R_c)
+            const std::array<double, 3> oc = {r_owner[0] - centers[c].pos[0],
+                                              r_owner[1] - centers[c].pos[1],
+                                              r_owner[2] - centers[c].pos[2]};
+            for (std::size_t al = 0; al < 3; ++al) {
+                for (std::size_t be = 0; be < 3; ++be) {
+                    strain_acc[3 * al + be] += gvec[al] * oc[be];
+                }
             }
         }
     }
+    return w_self;
+}
 
+} // namespace
+
+SSFDerivativeResult eval_ssf_weight_and_grad(const core::Structure& structure, int owner_atom,
+                                             const std::array<double, 3>& r_point) {
+    SSFDerivativeResult out;
+    out.d_pos.assign(static_cast<std::size_t>(structure.n_atoms()), {0.0, 0.0, 0.0});
+    const SSFPrecomp pre(structure);
+    out.weight = ssf_weight_grad_accumulate(pre, owner_atom, r_point, 1.0, out.d_pos.data(),
+                                            out.d_strain.data());
+    return out;
+}
+
+SSFGradientSum contract_ssf_weight_gradients(const core::Structure& structure,
+                                             const BeckeGrid& grid,
+                                             const std::vector<double>& coeff) {
+    if (coeff.size() != static_cast<std::size_t>(grid.n_points)) {
+        throw std::invalid_argument("contract_ssf_weight_gradients: coeff length != n_points.");
+    }
+    const auto nat_u = static_cast<std::size_t>(structure.n_atoms());
+    const SSFPrecomp pre(structure);
+    const std::int64_t n_chunks =
+        std::min<std::int64_t>(std::max<std::int64_t>(1, grid.n_points), 256);
+    struct Chunk {
+        std::vector<std::array<double, 3>> d_pos;
+        std::array<double, 9> d_strain{};
+    };
+    std::vector<Chunk> chunks(static_cast<std::size_t>(n_chunks));
+    for (auto& ch : chunks) {
+        ch.d_pos.assign(nat_u, {0.0, 0.0, 0.0});
+    }
+    Kokkos::parallel_for(
+        "siesta_kokkos_ssf_gradient_sum",
+        Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0, n_chunks),
+        [&](const std::int64_t cid) {
+            auto& ch = chunks[static_cast<std::size_t>(cid)];
+            const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
+            const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
+            for (std::int64_t p = p_beg; p < p_end; ++p) {
+                const auto pu = static_cast<std::size_t>(p);
+                if (std::abs(coeff[pu]) < 1.0e-18) {
+                    continue;
+                }
+                (void)ssf_weight_grad_accumulate(pre, grid.atom_of_point[pu], grid.coords[pu],
+                                                 coeff[pu], ch.d_pos.data(), ch.d_strain.data());
+            }
+        });
+    Kokkos::fence();
+
+    SSFGradientSum out;
+    out.d_pos.assign(nat_u, {0.0, 0.0, 0.0});
+    for (const auto& ch : chunks) {
+        for (std::size_t k = 0; k < nat_u; ++k) {
+            for (std::size_t x = 0; x < 3; ++x) {
+                out.d_pos[k][x] += ch.d_pos[k][x];
+            }
+        }
+        for (std::size_t x = 0; x < 9; ++x) {
+            out.d_strain[x] += ch.d_strain[x];
+        }
+    }
     return out;
 }
 

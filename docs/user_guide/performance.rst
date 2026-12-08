@@ -14,7 +14,8 @@ Threads
 The engine uses OpenMP through Kokkos and by default all cores. Set the number with ``--threads``,
 ``run(threads=n)`` or ``OMP_NUM_THREADS``; keep ``OMP_PROC_BIND`` unset or ``false`` on laptops (the Python
 layer sets ``false`` if it is unset). Dense linear algebra (the eigensolver, density matrix) uses OpenBLAS
-threads in the serial sections for matrices of dimension 256 and above.
+threads in the serial sections for matrices of dimension 256 and above, about one thread per 128 rows and at most
+48 (more threads make the eigensolver slower).
 
 Measured on 20 cores (Xeon E5-2640 v4), Si supercells, DZP, Gamma point (``docs/design/known_bottlenecks.md``):
 
@@ -34,6 +35,35 @@ Measured on 20 cores (Xeon E5-2640 v4), Si supercells, DZP, Gamma point (``docs/
      - 1944
      - 22.9 s
 
+On a full Snellius genoa node (2 x 96 cores), Si-216 with one displaced atom (no symmetry), DZP, Gamma, single
+point with forces and stress, against SIESTA 5.4 (pseudopotentials, 200 Ry, MPI) (``docs/design/bench_scaling.py``,
+D-030):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Cores
+     - siesta_kokkos
+     - SIESTA
+   * - 12
+     - 1111 s
+     - 85 s
+   * - 24
+     - 618 s
+     - 53 s
+   * - 48
+     - 398 s
+     - 36 s
+   * - 96
+     - 324 s
+     - 32 s
+   * - 192
+     - 431 s
+     - 44 s
+
+Both codes are fastest on one socket (96 cores); beyond 48 cores the Hartree point sums (SCF and forces) stop
+scaling, and on both sockets the eigensolver slows down. Results are identical for every number of threads.
+
 Profiling
 ---------
 
@@ -47,54 +77,60 @@ two-centre terms, density and XC, Hartree, orbital-grid terms and partition weig
 Memory
 ------
 
-Orbital values on the grid are cached (up to 1 GiB by default). Beyond that the engine re-evaluates them in
-chunks (``siesta_kokkos_run --grid-cache-mb N``); ``--force-stream`` forces this mode, with results identical to
-the cached ones.
+Orbital values on the grid are cached, by default in up to a quarter of the memory the job may use (the physical
+memory or a lower Slurm/cgroup limit, at least 1 GiB). Beyond that the engine re-evaluates them in chunks in every
+density and potential-matrix call, which is slower and keeps those stages on the host in GPU builds.
+``SK.GridCacheMB`` (Python ``grid_cache_mb``, ``siesta_kokkos_run --grid-cache-mb N``) sets the size;
+``--force-stream`` forces chunking, with results identical to the cached ones. Si-64 (SZ, no symmetry) needs 3.8 GB.
 
 GPUs
 ----
 
 The engine builds for NVIDIA (``gpu-cuda``), AMD (``gpu-hip``) and Intel (``gpu-sycl``) GPUs and gives the same
-results as on the CPU. On the device run the exchange-correlation kernels and the **multipole Hartree point
-loops**, both in the SCF and in the forces and stress: the potential of every atom at every grid point, the
-periodic Ewald sum and their derivatives. The multipole projection and the radial Poisson solves (milliseconds)
-stay on the host, and so do the other grid operations (density, potential matrix, partition-weight forces), the
-two-centre integrals and the eigensolver.
+results as on the CPU. On the device run the exchange-correlation kernels, the **multipole Hartree point loops**
+(in the SCF and in the forces and stress: the potential of every atom at every grid point, the periodic Ewald
+sum and their derivatives) and the **grid density and potential matrix** (collinear spin, LDA/GGA, when the
+orbital values fit the grid cache, see Memory). The multipole projection and the radial Poisson solves
+(milliseconds), the Becke grid build, the partition-weight forces, the two-centre integrals and the eigensolver
+stay on the host.
 
-``SK.HartreeBackend`` (Python ``Settings(hartree_backend=...)``) chooses where the Hartree loops run: ``auto``
-(default: the GPU in GPU builds, the host otherwise), ``host`` or ``device``. GPU and host results agree to
-1e-15 relative in the total energy and to 1e-16 in forces and stress.
+``SK.HartreeBackend`` (Python ``Settings(hartree_backend=...)``) and ``SK.GridBackend`` (``grid_backend``) choose
+where the Hartree loops and the grid density and potential matrix run: ``auto`` (default: the GPU in GPU builds,
+the host otherwise), ``host`` or ``device``. GPU and host results agree to 1e-15 relative in the total energy and
+to 1e-16 in forces and stress.
 
-Measured on Snellius GPU nodes, CUDA build, 18 host cores (Zen 4 with the H100, Zen 2 with the A100); Si-64, DZP,
-Gamma, **no symmetry**, 11 SCF iterations, one single point with forces and stress
-(``docs/design/bench_hartree_device.py``, D-028):
+Measured on a Snellius H100 node, CUDA build, 18 Zen 4 host cores; Si-64, SZ, Gamma, **no symmetry**, 11 SCF
+iterations, one single point with forces and stress (``docs/design/bench_hartree_device.py``, D-028, D-029,
+D-030). "Host only" keeps everything on the 18 cores (orbitals streamed):
 
 .. list-table::
    :header-rows: 1
 
    * - Stage
-     - Host only (H100 node)
+     - Host only
      - H100
-     - Host only (A100 node)
-     - A100
    * - SCF Hartree
-     - 75.4 s
-     - 9.9 s
-     - 99.5 s
-     - 15.4 s
+     - 42.2 s
+     - 6.4 s
    * - Hartree forces (point loops)
-     - 23.6 s
-     - 0.9 s
-     - 26.8 s
-     - 1.5 s
-   * - Whole run
-     - 155 s
-     - 61 s
-     - 193 s
-     - 76 s
+     - 25.1 s
+     - 0.6 s
+   * - Potential matrix
+     - 5.5 s
+     - 2.4 s
+   * - Density
+     - 3.4 s
+     - 0.3 s
+   * - Whole run (wall)
+     - 95 s
+     - 25 s
 
-The Hartree solver is then no longer the largest cost of a low-symmetry cell. In the 61 s on the H100 the
-largest stages are the partition-weight force derivatives (24 s, host), the SCF Hartree (10 s), the Becke grid
-(7 s), the potential matrix (6 s) and the density (3 s); moving these to the device is the next step. Small or
-symmetric cells gain little (H2O 1.8 -> 1.7 s, Si-8 13.8 -> 11.0 s), because the Hartree work there is small.
-GPU builds have been run on NVIDIA A16, A100 and H100; HIP and SYCL builds are untested on hardware.
+On the first GPU version (D-028) the same run took 155 s on the host only and 61 s with the H100. Since then the
+partition-weight force derivatives went from 24 s to 3 s (host), a retuned Ewald parameter made the Hartree
+solver about 1.5x faster on both sides (``SK.EwaldEta`` overrides it; results do not depend on it), and the
+density and potential matrix moved to the GPU. In the remaining 25 s the largest stages are forces and stress
+(7 s, of which 3 s partition weights on the host), the SCF Hartree (6 s), the Becke grid (3 s, host) and the
+potential matrix (2 s). Small or symmetric cells gain little (Si-8: 3.8 s with the grid on the host, 3.7 s on
+the GPU), because their grid and Hartree work is small. On an A100 node the D-028 run took 76 s with the GPU and
+193 s on the host. GPU builds have been run on NVIDIA A16, A100 and H100; HIP and SYCL builds are untested on
+hardware.

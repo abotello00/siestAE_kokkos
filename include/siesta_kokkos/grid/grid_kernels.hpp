@@ -39,6 +39,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace siesta_kokkos::grid {
@@ -142,6 +143,9 @@ struct BatchEdge {
     std::int64_t edge = -1;
 };
 
+/// Device copy of the cached batch orbitals and edge tables (defined in \c grid_device.cpp).
+struct DeviceGridCache;
+
 /**
  * @brief Reusable per-geometry grid evaluation cache of batch CSR edges and orbitals.
  *
@@ -201,6 +205,9 @@ struct GridEvalContext {
     std::array<Kokkos::View<double*, core::PinnedHostMemSpace>, 2> pinned_phi;
     /// Double-buffered pinned host staging views for \f$\nabla\Phi\f$ chunks.
     std::array<Kokkos::View<double*, core::PinnedHostMemSpace>, 2> pinned_grad;
+    /// Device copy of the cached orbitals and edge tables for the device density and potential
+    /// matrix kernels (D-029); null when those run on the host.
+    std::shared_ptr<const DeviceGridCache> device;
 };
 
 /**
@@ -299,6 +306,8 @@ void expand_batch_edges(const GridEvalContext& ctx, const BeckeGrid& grid,
  *        GiB).
  * @param force_pinned_streaming Force double-buffered pinned streaming even within cache budget.
  * @param stream_chunk_batches Explicit batches per streaming chunk (`0` selects automatically).
+ * @param device_kernels Also upload the cached orbitals and edge tables for the device density
+ *        and potential-matrix kernels (ignored when the orbitals are streamed).
  * @return Populated \c GridEvalContext.
  *
  * @par Invariants
@@ -307,12 +316,25 @@ void expand_batch_edges(const GridEvalContext& ctx, const BeckeGrid& grid,
  * @par SIESTA/AE Mapping
  * Pre-SCF batch preparation pass replacing per-step \c rhoofd / \c vmat setup.
  */
-[[nodiscard]] GridEvalContext
-build_grid_eval_context(const core::Structure& structure,
-                        const std::vector<core::SpeciesData>& species, const core::BasisData& basis,
-                        const core::SparsePattern& pattern, const BeckeGrid& grid,
-                        std::size_t max_cache_bytes = 1024ULL * 1024ULL * 1024ULL,
-                        bool force_pinned_streaming = false, int stream_chunk_batches = 0);
+[[nodiscard]] GridEvalContext build_grid_eval_context(
+    const core::Structure& structure, const std::vector<core::SpeciesData>& species,
+    const core::BasisData& basis, const core::SparsePattern& pattern, const BeckeGrid& grid,
+    std::size_t max_cache_bytes = 1024ULL * 1024ULL * 1024ULL, bool force_pinned_streaming = false,
+    int stream_chunk_batches = 0, bool device_kernels = false);
+
+/**
+ * @brief Automatic grid-orbital cache budget (D-030): a quarter of the memory this process may
+ * use, at least 1 GiB.
+ *
+ * The usable memory is the smaller of the physical memory and the cgroup memory limit of the
+ * process (cgroup v2 \c memory.max or v1 \c memory.limit_in_bytes, the smallest along the cgroup
+ * path), so that a Slurm job that owns part of a node keeps within its allocation. Caching avoids
+ * re-evaluating the orbitals in every density and potential-matrix call (streaming) and is
+ * required by the device grid kernels.
+ *
+ * @return Budget in bytes for \c build_grid_eval_context.
+ */
+[[nodiscard]] std::size_t default_grid_cache_bytes();
 
 /**
  * @brief Evaluate active orbital values \f$\Phi_b\f$, gradients \f$\nabla\Phi_b\f$, and optional

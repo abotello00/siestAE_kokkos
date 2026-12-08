@@ -169,6 +169,14 @@ class Settings:
         hartree_lmax: Multipole order of the Hartree solver [6].
         hartree_backend: Where the Hartree point loops run: ``auto`` (the GPU on GPU builds), ``host`` or
             ``device`` [``auto``].
+        grid_backend: Where the grid density and potential matrix run (collinear spin, LDA/GGA): ``auto``
+            (the GPU on GPU builds when the orbitals fit the grid cache), ``host`` or ``device`` [``auto``].
+        ewald_eta: Ewald splitting parameter of periodic cells in 1/Bohr; ``None`` selects it automatically
+            [None]. Results do not depend on it; only the cost does.
+        grid_cache_mb: Memory for caching the orbital values on the integration grid, in MiB; larger systems
+            re-evaluate them in every density and potential-matrix call (streaming), and the GPU grid kernels
+            need them cached. ``None`` uses a quarter of the memory the job may use (physical memory or the
+            Slurm/cgroup limit) [None].
 
     Invariants:
         - Values are validated; an invalid name raises ``ValueError``.
@@ -206,6 +214,9 @@ class Settings:
     dispersion: str = "none"
     hartree_lmax: int | None = None
     hartree_backend: str = "auto"
+    grid_backend: str = "auto"
+    ewald_eta: float | None = None
+    grid_cache_mb: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "kmesh", tuple(int(k) for k in self.kmesh))
@@ -245,6 +256,12 @@ class Settings:
             raise ValueError(f"unknown dispersion {self.dispersion!r}; use none or d3")
         if self.hartree_backend.lower() not in ("auto", "host", "device"):
             raise ValueError(f"unknown hartree_backend {self.hartree_backend!r}; use auto, host or device")
+        if self.grid_backend.lower() not in ("auto", "host", "device"):
+            raise ValueError(f"unknown grid_backend {self.grid_backend!r}; use auto, host or device")
+        if self.ewald_eta is not None and not self.ewald_eta > 0.0:
+            raise ValueError("ewald_eta must be positive (or None for the automatic choice)")
+        if self.grid_cache_mb is not None and int(self.grid_cache_mb) < 1:
+            raise ValueError("grid_cache_mb must be >= 1 (or None for the automatic budget)")
         if self.mixing.lower() not in MIXING_MODES:
             raise ValueError(f"unknown mixing {self.mixing!r}; use hamiltonian or density")
         soc = self.nspin == 8
@@ -321,6 +338,10 @@ class Settings:
             cfg["ewald_lmax"] = int(self.hartree_lmax)
         if self.hartree_backend.lower() != "auto":
             cfg["hartree_backend"] = self.hartree_backend.lower()
+        if self.grid_backend.lower() != "auto":
+            cfg["grid_backend"] = self.grid_backend.lower()
+        if self.ewald_eta is not None:
+            cfg["ewald_eta"] = float(self.ewald_eta)
         return cfg
 
 
@@ -397,7 +418,10 @@ class Calculation:
         case = self.to_case(k_path)
         if tight_binding is not None:
             case["config"]["tight_binding_output"] = str(Path(tight_binding).resolve())
-        raw = run_case(case, extra=["--profile-scf"] if profile else None, threads=threads)
+        extra = ["--profile-scf"] if profile else []
+        if self.settings.grid_cache_mb is not None:
+            extra += ["--grid-cache-mb", str(int(self.settings.grid_cache_mb))]
+        raw = run_case(case, extra=extra or None, threads=threads)
         band_obj = None
         if bands is not None and "bands" in raw and x is not None and k_path is not None:
             band_obj = BandStructure(

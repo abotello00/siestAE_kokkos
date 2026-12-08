@@ -84,6 +84,31 @@ std::string to_string(core::HartreeBackend b) {
     return "auto";
 }
 
+std::string to_string(core::GridBackend b) {
+    switch (b) {
+    case core::GridBackend::Auto:
+        return "auto";
+    case core::GridBackend::Host:
+        return "host";
+    case core::GridBackend::Device:
+        return "device";
+    }
+    return "auto";
+}
+
+core::GridBackend parse_grid_backend(const std::string& s) {
+    if (s == "auto") {
+        return core::GridBackend::Auto;
+    }
+    if (s == "host") {
+        return core::GridBackend::Host;
+    }
+    if (s == "device") {
+        return core::GridBackend::Device;
+    }
+    throw std::invalid_argument("Unknown grid_backend: " + s);
+}
+
 core::HartreeBackend parse_hartree_backend(const std::string& s) {
     if (s == "auto") {
         return core::HartreeBackend::Auto;
@@ -230,6 +255,12 @@ CaseInput parse_case_json_string(const std::string& json_text) {
             out.config.hartree_backend =
                 parse_hartree_backend(jc.at("hartree_backend").get<std::string>());
         }
+        if (jc.contains("grid_backend")) {
+            out.config.grid_backend = parse_grid_backend(jc.at("grid_backend").get<std::string>());
+        }
+        if (jc.contains("ewald_eta")) {
+            out.config.ewald_eta = jc.at("ewald_eta").get<double>();
+        }
         if (jc.contains("grid_tier")) {
             out.config.grid_tier = parse_grid_tier(jc.at("grid_tier").get<std::string>());
         }
@@ -291,6 +322,8 @@ std::string to_case_json_string(const CaseInput& input) {
         {"relativistic_mode", to_string(input.config.relativistic_mode)},
         {"grid_tier", to_string(input.config.grid_tier)},
         {"hartree_backend", to_string(input.config.hartree_backend)},
+        {"grid_backend", to_string(input.config.grid_backend)},
+        {"ewald_eta", input.config.ewald_eta},
         {"xc_functional", to_string(input.config.xc_functional)},
         {"dispersion", to_string(input.config.dispersion)},
         {"libxc_x_id", input.config.libxc_x_id},

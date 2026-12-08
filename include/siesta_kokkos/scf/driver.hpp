@@ -182,9 +182,9 @@ struct SCFRunOptions {
     int n_ang_override = 0;
     /// Evaluate analytical variational forces and virial stress post-SCF.
     bool compute_forces_stress = true;
-    /// Memory budget in bytes for caching grid orbital batches before chunked streaming (default
-    /// 1 GiB).
-    std::size_t grid_max_cache_bytes = 1024ULL * 1024ULL * 1024ULL;
+    /// Memory budget in bytes for caching grid orbital batches before chunked streaming; `0`
+    /// selects \c grid::default_grid_cache_bytes() (a quarter of the usable memory, D-030).
+    std::size_t grid_max_cache_bytes = 0;
     /// Force double-buffered pinned host chunk streaming even within cache budget.
     bool force_pinned_streaming = false;
     /// Explicit batch count per streaming chunk (`0` selects chunk size automatically).

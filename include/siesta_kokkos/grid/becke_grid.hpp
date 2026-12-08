@@ -275,6 +275,59 @@ struct BeckeGrid {
                                                            const std::array<double, 3>& r_point);
 
 /**
+ * @brief Weighted sums of SSF weight gradients over all grid points.
+ *
+ * @par Theory
+ * \f$\sum_p c_p\, \partial w_{I(p)}(\mathbf{r}_p)/\partial \mathbf{R}_K\f$ and the strain
+ * analogue, with \f$I(p)\f$ the owner of point \f$p\f$: the partition-weight (grid Pulay) force
+ * and virial for \f$c_p\f$ = energy density times the non-SSF part of the quadrature weight.
+ *
+ * @par Algorithm
+ * Filled by \c contract_ssf_weight_gradients.
+ *
+ * @par Invariants
+ * - \c d_pos has one entry per unit-cell atom and sums to zero (translation invariance).
+ *
+ * @par SIESTA/AE Mapping
+ * No SIESTA equivalent (the uniform mesh does not move with the atoms).
+ */
+struct SSFGradientSum {
+    /// \f$\sum_p c_p\, \partial w / \partial \mathbf{R}_K\f$ per unit-cell atom (Bohr^-1 x units of
+    /// c).
+    std::vector<std::array<double, 3>> d_pos;
+    /// \f$\sum_p c_p\, \partial w / \partial \epsilon_{\alpha\beta}\f$, row-major 3x3.
+    std::array<double, 9> d_strain = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+};
+
+/**
+ * @brief Contract the SSF weight gradients of every grid point with per-point coefficients.
+ *
+ * @par Theory
+ * Same derivatives as \c eval_ssf_weight_and_grad, summed with weights \p coeff.
+ *
+ * @par Algorithm
+ * Per point, only the centres with a non-zero cell function \f$P_c\f$ and the pairs in the
+ * switching region \f$|\nu| < a\f$ that touch them are visited (a centre with a factor \f$\nu \ge
+ * a\f$ has \f$P_c = 0\f$ and no derivative), so the cost per point is \f$O(m\,k)\f$ for \f$m\f$
+ * neighbour images and \f$k\f$ contributing centres instead of \f$O(m^2)\f$. Points in parallel
+ * chunks with private accumulators; points with \f$|c_p| < 10^{-18}\f$ are skipped.
+ *
+ * @param structure Validated unit-cell \c core::Structure.
+ * @param grid Becke grid (coordinates and owners).
+ * @param coeff Coefficient per grid point (length \c grid.n_points).
+ * @return Summed position and strain gradients.
+ *
+ * @par Invariants
+ * - Equal to summing \c eval_ssf_weight_and_grad over points (up to summation order).
+ *
+ * @par SIESTA/AE Mapping
+ * Grid-weight Pulay force and stress of the atom-centred quadrature.
+ */
+[[nodiscard]] SSFGradientSum contract_ssf_weight_gradients(const core::Structure& structure,
+                                                           const BeckeGrid& grid,
+                                                           const std::vector<double>& coeff);
+
+/**
  * @brief Multi-center Becke/SSF grid and spatial batch plan builder satisfying \c
  * core::BeckeGridOps.
  *

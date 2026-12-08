@@ -164,6 +164,7 @@ add_library(siesta_kokkos_core STATIC
     src/core/types.cpp
     src/grid/becke_grid.cpp
     src/grid/grid_kernels.cpp
+    src/grid/grid_device.cpp
     src/hartree/multipole_hartree.cpp
     src/hartree/multipole_device.cpp
     src/integrals/neighbor_list.cpp
