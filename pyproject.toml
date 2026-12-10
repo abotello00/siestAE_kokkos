@@ -7,7 +7,7 @@ name = "siesta-kokkos"
 version = "0.1.0"
 description = "Python interface (siesta-kokkos command, Calculation/Results API) and tooling for the siesta_kokkos all-electron DFT engine"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]

@@ -39,6 +39,9 @@ from siesta_kokkos.psml import PsmlPseudo, lagrange_local, read_psml
 from siesta_kokkos.runner import run_engine
 from siesta_kokkos.units import BOHR_ANG, EV_HARTREE
 
+# np.trapezoid is numpy >= 2.0; numpy 1.x has the same rule as np.trapz.
+_trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # type: ignore[attr-defined,unused-ignore]
+
 ORBITAL_VARIABLES = ("orbnl_l", "orbnl_n", "orbnl_z", "orbnl_ispol", "orbnl_pop", "cutoff", "delta", "orb")
 
 
@@ -438,7 +441,7 @@ def ion_from_psml(path: str | Path, *, label: str | None = None, mass: float | N
     n_loc = int(np.nonzero(np.abs(u + 2.0 * zv) >= 1e-5)[0][-1]) + 1  # 0-based index of the cutoff point
     r_siesta = rofi[n_loc]
     du = np.gradient(u, rofi)
-    attributes["Self_energy"] = np.float64(0.25 * np.trapezoid(du**2, rofi))
+    attributes["Self_energy"] = np.float64(0.25 * _trapezoid(du**2, rofi))
     delta, red = _siesta_table(rofi, u + 2.0 * zv, n_loc, r_siesta)
     red[0] = 2.0 * zv
     r_loc = r_siesta

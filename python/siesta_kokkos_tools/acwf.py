@@ -37,6 +37,9 @@ import numpy as np
 
 from siesta_kokkos_tools.fixtures import repo_root
 
+# np.trapezoid is numpy >= 2.0; numpy 1.x has the same rule as np.trapz.
+_trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # type: ignore[attr-defined,unused-ignore]
+
 EV_ANG3_GPA = 160.21766208
 """One eV/Angstrom^3 in GPa."""
 RY_KELVIN = 157887.51240
@@ -329,9 +332,9 @@ def epsilon(a: EosFit, b: EosFit) -> float:
     v = _range(a, b)
     ea, eb = birch_murnaghan(v, a), birch_murnaghan(v, b)
     span = v[-1] - v[0]
-    mean_a = np.trapezoid(ea, v) / span
-    num = np.trapezoid((ea - eb) ** 2, v)
-    den = np.sqrt(np.trapezoid((ea - mean_a) ** 2, v) * np.trapezoid((eb - mean_a) ** 2, v))
+    mean_a = _trapezoid(ea, v) / span
+    num = _trapezoid((ea - eb) ** 2, v)
+    den = np.sqrt(_trapezoid((ea - mean_a) ** 2, v) * _trapezoid((eb - mean_a) ** 2, v))
     return float(np.sqrt(num / den))
 
 
@@ -390,4 +393,4 @@ def delta(a: EosFit, b: EosFit) -> float:
     """
     v = _range(a, b)
     d = birch_murnaghan(v, a) - birch_murnaghan(v, b)
-    return float(1000.0 * np.sqrt(np.trapezoid(d**2, v) / (v[-1] - v[0])))
+    return float(1000.0 * np.sqrt(_trapezoid(d**2, v) / (v[-1] - v[0])))
