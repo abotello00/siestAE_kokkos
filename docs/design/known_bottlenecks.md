@@ -257,3 +257,20 @@ Adding native `spglib` space/magnetic group symmetry (`enable_symmetry = true`: 
 | 192 | 43.6 | 1475 | 721 | 431 | 10x |
 
 - **Remaining:** Hartree point sum flat at ~128 s from 48 cores (memory bound), forces and stress ~70 s, eigensolve 143-155 s at 192 cores (both sockets; 29 s at 96). Both codes are slower on 192 than on 96 cores. SIESTA uses pseudopotentials on a uniform mesh, so the ratio is not like for like.
+
+## D-031: Independent-Review Performance Fixes (R-E1, R-E3, R-E6, R-E7) (2026-12-10)
+
+- **Changes:** Hartree point chunks (at most 256, set by the grid) run in memory-bounded waves and are reduced in chunk order, replacing the 512 MiB cap on all chunks at once (46 chunks for Si-216) and the 32/64-chunk caps of the force loops; `VmatFunctor` tiles padded to stride 33; the last iteration's H[D_out] is the post-SCF evaluation; spin-orbit forces run the Hartree point sums once (`add_free_field_forces`); (spin, k) eigenproblems below dim 256 are solved in parallel.
+- **Results (`[measured]`, old a2e5746 vs new, identical energies to 1e-10 Ha):**
+
+| case | machine | old | new |
+|---|---|---|---|
+| Si-64 SZ no symmetry, 12 iterations + forces | gemini2 `short`, 20 cores | 66.6 s | 62.2 s |
+| Si-8 DZP 6x6x6 k-points | gemini2 `short`, 20 cores | 25.3 s (eigensolve 14.5 s) | 15.9 s (5.4 s) |
+| Pb fcc-like ZORA-SOC 3x3x3, forces | gemini2 `short`, 20 cores | 53.4 s | 47.2 s |
+| Si-216 DZP no symmetry, 3 iterations + forces | Snellius genoa, 48 threads | 98.1 s | 79.3 s |
+| same | Snellius genoa, 192 threads | 98.8 s (Hartree force points 22.7 s) | 66.7 s (8.9 s) |
+| Si-64 SZ device grid, 12 iterations | Snellius H100 | potential matrix 1.33 s | 0.255 s |
+
+- **Not done:** grid batching by spatial bisection (R-E4) made the batch orbital cache 20-64 % larger and was reverted; fusing the reciprocal force sums beyond 4 MiB per chunk is memory bound (Si-64 force points ~19 s vs 12 s).
+

@@ -151,13 +151,13 @@ measurement; the review's severity is not repeated where we disagree with it. Ph
 | R-U10 | `concepts.hpp` interfaces, global state | not verified | open |
 | R-U11 | CLI ergonomics, `TwoCenterEngine` mapping | not verified | open |
 | R-U12 | FDF/Settings parity, D3 options, examples | not verified | open |
-| R-E1 | Genoa Hartree scaling wall | **Confirmed**: `point_chunk_count` caps at ~45 chunks for Si-216 (512 MiB / adjoint bytes), matching the 48-core plateau (C1) | open (Phase 3) |
-| R-E2 | Fragmented GPU offload, transfers per iteration | Consistent with D2 | open (D2) |
-| R-E3 | `VmatFunctor` shared-memory bank conflicts (stride 32) | **Confirmed** | open (Phase 3: pad to 33) |
-| R-E4 | Grid batching, no angular pruning | not verified | open (Phase 3) |
+| R-E1 | Genoa Hartree scaling wall | **Confirmed**: `point_chunk_count` capped at ~45 chunks for Si-216 (512 MiB / adjoint bytes), matching the 48-core plateau (C1). Force loops were capped at 32 point chunks and 64 G chunks | **fixed** (Phase 3): at most 256 point chunks set by the grid, run in waves of max(512 MiB, 32 MiB per thread) and reduced in chunk order (bitwise independent of threads and wave size); force G chunks 256. gemini2 20 cores: Si-64 Hartree force points 13.2 -> 11.7 s, SCF unchanged. Fusing the reciprocal force sums beyond 4 MiB per chunk made the point loop memory bound (Si-64 ~19 s vs 12 s); threshold kept. Snellius genoa, Si-216 DZP no symmetry, 3 iterations + forces: total 98.8 -> 66.7 s on 192 threads (98.1 -> 79.3 s on 48), Hartree force points 22.7 -> 8.9 s, SCF Hartree points 11.2 -> 7.9 s; the old code gained nothing from 48 to 192 threads |
+| R-E2 | Fragmented GPU offload, transfers per iteration | The 11 `DualView`s are real but only synced once at setup; the per-iteration static Hartree upload is ~6 MB for Si-64 (~0.5 ms over PCIe against ~2 s per H100 iteration) | open, low (D2): a device-resident pipeline is not worth it for current sizes |
+| R-E3 | `VmatFunctor` shared-memory bank conflicts (stride 32) | **Confirmed** | **fixed** (Phase 3): operand tiles padded to stride 33; device-grid tests pass on the CPU build and on an H100. H100, Si-64 SZ device grid, 12 iterations: potential matrix 1.33 -> 0.255 s (5.2x), total 12.8 -> 11.6 s |
+| R-E4 | Grid batching, no angular pruning | **Refuted** for the batching: bisecting each atom's points into compact batches grew the batch orbital cache by 64 % (Si-8 light) and 20 % (tight) and doubled the potential-matrix time; ordering each shell spatially was also worse (tight 3.28 -> 3.81 GB). The radial-shell order stays. Angular pruning changes the grids (accuracy) | batching: no change; pruning: open (needs an accuracy check) |
 | R-E5 | O(N^2) Hartree scans, `g_cut`, GPU stress atomics | not verified | open |
-| R-E6 | Duplicate KS/Hartree evaluations | **Confirmed** for SOC forces (two `evaluate_with_forces`) | open (Phase 3) |
-| R-E7 | Serial k-points, small-dim threading, LAPACK | not verified (C4/C6) | open (Phase 3) |
+| R-E6 | Duplicate KS/Hartree evaluations | **Confirmed**: the post-SCF evaluation rebuilt the last iteration's H[D_out]; spin-orbit forces ran `evaluate_with_forces` twice | **fixed** (Phase 3): last H[D_out] reused (Si-64 -3.3 s of 65 s, Pb SOC -1.9 s); `add_free_field_forces` adds the tau-dependent term after the orbital pass (Pb SOC force Hartree 0.44 -> 0.18 s). DM-mixing double builds and the uncached `TwoCenterEngine` (0.5 s for Si-64) left |
+| R-E7 | Serial k-points, small-dim threading, LAPACK | **Confirmed**: (spin, k) solves serial, one thread below dim 256 | **fixed** for dim < 256 (Phase 3): solves run in parallel (Si-8 6x6x6 DZP eigensolve 14.5 -> 5.4 s, total 24.0 -> 14.6 s; Pb SOC 7.0 -> 3.0 s on 20 cores). Large dims keep threaded LAPACK; Lowdin loops not converted (rare path) |
 | R-E8 | -O2 presets vs SIESTA -O3 -march=native | Overstated: the Snellius benchmarks were Release `-march=znver4/znver2`; the presets are RelWithDebInfo | open (low) |
 | R-E9 | Pinned streaming, host RAM on GPU | not verified | open |
 | R-E10 | Wigner-D QR, symmetry ELL padding | not verified | open |
@@ -166,7 +166,7 @@ measurement; the review's severity is not repeated where we disagree with it. Ph
 
 **Review plan.** Phase 1 (done, branch `Bug_fixing`): R-P1, R-P2, R-P4, R-P5, R-P6, R-P11 (Libxc part), R-A6,
 R-U1, R-U2, R-U5, R-U7. Phase 2 (done, same branch): R-P3, R-P7, R-P8, R-A1, R-A2
-measured and fixed or tested; R-A3 measured, option added, default pending an ACWF refit. Phase 3, performance: R-E1 chunk cap, R-E3 padding, R-E6, then R-E2, R-E4, R-E7.
+measured and fixed or tested; R-A3 measured, option added, default pending an ACWF refit. Phase 3 (done, same branch): R-E1, R-E3, R-E6, R-E7 fixed (A/B on gemini2 `short`, 20 cores: Si-64 66.6 -> 62.2 s, Si-8 k-mesh 25.3 -> 15.9 s, Pb SOC 53.4 -> 47.2 s, identical energies), R-E4 batching refuted, R-E2 measured as low value; Snellius: Si-216 on 192 genoa threads 98.8 -> 66.7 s, H100 potential matrix 5.2x faster.
 Phase 4, infrastructure: C++ CI and presets (R-U4, R-E8), R-U3, R-U6, R-A12 test fixes.
 
 ## Plan
