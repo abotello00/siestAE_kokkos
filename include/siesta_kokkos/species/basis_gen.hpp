@@ -74,8 +74,8 @@ struct BasisGenOptions {
     /// 39-48, 72-80; default 5 mHa = 0.136 eV; D-021: best ACWF equations of state for Fe, Cu, Mo,
     /// Ag; D-023: also for W and Pt once the on-site integrals were exact).
     double energy_shift_tm_ha = 0.005;
-    /// Confinement energy shift in Hartree for lanthanides (\f$Z\f$ = 57-71; species stop at Z = 86;
-    /// default 0.05 eV = 1.84e-3 Ha, untested; the 5d metals used it until D-023).
+    /// Confinement energy shift in Hartree for lanthanides (\f$Z\f$ = 57-71; species stop at Z =
+    /// 86; default 0.05 eV = 1.84e-3 Ha, untested; the 5d metals used it until D-023).
     double energy_shift_heavy_ha = 0.05 / 27.211386245988;
     /// Split-valence norm fraction for 2Z (default 0.15).
     double split_norm_2z = 0.15;
@@ -85,6 +85,12 @@ struct BasisGenOptions {
     double soft_v0_ha = 20.0;
     /// Soft confinement onset ratio \f$r_i / r_c\f$ (default 0.90).
     double soft_ri_ratio = 0.90;
+    /// Onset \f$r / r_c\f$ of the smooth cutoff taper applied to every radial function, in
+    /// \f$(0.5, 1]\f$ (default 0.80; 1 disables it). R-A3: it starts inside the soft confinement
+    /// and shrinks the functions; 0.95 lowers the DZP energy (Cu -25 mHa, Si -2.8 mHa per cell) and
+    /// shifts the pressure (Cu -9.3, Al -3.2, Si -0.6 GPa), all from the valence functions. The
+    /// D-021 energy shifts were fitted with 0.80.
+    double taper_onset_ratio = 0.80;
     /// Freeze all core shells (\c SpeciesData::frozen_core). The basis itself is unchanged: the
     /// eigensolver keeps the core span occupied and solves the valence states orthogonal to it.
     bool frozen_core = false;
