@@ -409,10 +409,9 @@ bool solve_numerov_clean(const std::vector<double>& r, double h, const std::vect
             y_in[static_cast<std::size_t>(i)] *= match_scale;
         }
 
-        // Assemble full u(r) = sqrt(r/w) * y and compute norm integral int (r^2 / w) y^2 dx = int
-        // (r / h) u^2 dx Wait: dy/dx where x is index step (dx = 1, actual x_log = i * h): y''_x =
-        // (g / h^2) y, where partial(g/h^2)/partial(eps) = -r^2/w(r) Integral in log coordinate
-        // dx_log = h * di:
+        // Assemble u(r) = sqrt(r/w) * y. In the index coordinate (di = 1, x_log = i h) y'' = (g /
+        // h^2) y with d(g / h^2)/d(eps) = -r^2 / w(r), so the norm integral is sum_i (r^2 / w) y^2
+        // (times h for dx_log = h di):
         std::vector<double> norm_integrand(static_cast<std::size_t>(n_active), 0.0);
         for (int i = 0; i < n_active; ++i) {
             const auto iu = static_cast<std::size_t>(i);

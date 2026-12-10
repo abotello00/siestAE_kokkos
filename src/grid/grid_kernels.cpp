@@ -2262,7 +2262,7 @@ OrbitalGridForceStress compute_orbital_grid_forces_stress(
                 }
                 // xsoc[b, a, p] = sum_c (J_{kBeta[b], a, c} * grad_phi_{kGamma[b], c, p}
                 //                      - J_{kGamma[b], a, c} * grad_phi_{kBeta[b], c, p})
-                // Wait: b=0 (x): Jz * gy - Jy * gz => k1=2, g1=1 minus k2=1, g2=2!
+                // e.g. b = 0 (x): J_y-term with grad_z minus J_z-term with grad_y.
                 constexpr int kBeta[3] = {1, 2, 0};
                 constexpr int kGamma[3] = {2, 0, 1};
                 std::vector<double> tmp_soc(na_u * np_u, 0.0);

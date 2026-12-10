@@ -120,7 +120,7 @@ std::vector<double> solve_adiis_weights(const std::vector<std::vector<double>>& 
                 const auto ku = static_cast<std::size_t>(k);
                 dot_a += (hist_d[i][ku] - dn[ku]) * (hist_f[j][ku] - fn[ku]);
             }
-            // Wait, keep sym! Note second term uses (hist_d[j] - dn)*(hist_f[i] - fn)
+            // Symmetrized: the transposed term (hist_d[j] - dn) . (hist_f[i] - fn).
             double dot_a2 = 0.0;
             for (int k = 0; k < n_tot; ++k) {
                 const auto ku = static_cast<std::size_t>(k);

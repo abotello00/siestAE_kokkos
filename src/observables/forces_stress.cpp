@@ -259,26 +259,16 @@ ForceStressResult compute_variational_forces_and_stress(
         }
     }
 
-    // Need orbital-grid result first when is_soc so tau_grad includes tau_soc for hf
-    // Wait: hf needs tau_grad BEFORE we have orb_fs, unless we compute tau_grad_scal and
-    // for is_soc also include tau_soc! Let's check v_h_sym dependence:
-    // Actually v_eff_loc uses hf.eval.v_free_grid + v_h_sym, neither depends on tau_grad!
-    // Only f_free_fields / raw_stress_free_fields in hf depend on tau_grad!
+    // tau_grad (the ZORA kinetic weight) enters only the free-atom field forces and stresses of
+    // evaluate_with_forces, not v_eff_loc (v_free_grid + v_h_sym). For scalar ZORA it is computed
+    // here; with spin-orbit it comes from the orbital pass (orb_fs) below, after which the Hartree
+    // forces are evaluated a second time with it (OPEN_ISSUES E6).
     std::vector<double> tau_grad;
     if (is_zora && !is_soc) {
         tau_grad = grid::compute_tau_grad_on_grid(structure, species, basis, pattern, grid,
                                                   dm_sparse, nspin, grid_ctx);
     }
 
-    // Note: if is_soc, we evaluate orb_fs with k_weight_orb AFTER building v_eff_loc via
-    // hf(tau_grad={}) OR we evaluate hf first for scalar fields? Better: compute tau_grad (scalar
-    // + soc) cleanly once by running orb_fs ONLY AFTER v_eff_loc! Wait: for is_soc, v_eff_loc only
-    // needs hres (not evaluate_with_forces(tau_grad)), so we can evaluate h_free + hres, or call
-    // evaluate_with_forces with complete tau_grad by passing temporary v_eff_loc? Wait: evaluate
-    // orb_fs using hres first! Look: hartree_ptr->evaluate gives exact delta_vh_grid, and
-    // evaluate_with_forces uses hf.eval.v_free_grid + 0.5*(delta_vh + phi_adj) where phi_adj ONLY
-    // comes from delta_rho (not tau_grad)! Look at multipole_hartree.cpp! Let's keep is_zora &&
-    // !is_soc unchanged and for is_soc compute full tau_grad via a quick helper or orb_fs!
     out.stage_s[1] += lap();
     const hartree::MultipoleHartreeForceData hf_prelim = hartree_ptr->evaluate_with_forces(
         structure, grid, rho_tot, config, tau_grad, is_zora && !is_soc, config.ewald_eta,

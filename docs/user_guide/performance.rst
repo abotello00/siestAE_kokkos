@@ -17,7 +17,8 @@ layer sets ``false`` if it is unset). Dense linear algebra (the eigensolver, den
 threads in the serial sections for matrices of dimension 256 and above, about one thread per 128 rows and at most
 48 (more threads make the eigensolver slower).
 
-Measured on 20 cores (Xeon E5-2640 v4), Si supercells, DZP, Gamma point (``docs/design/known_bottlenecks.md``):
+Measured on 20 cores (Xeon E5-2640 v4), Si supercells, SZ, ``light`` grid, symmetry on, Gamma point
+(``docs/design/known_bottlenecks.md``):
 
 .. list-table::
    :header-rows: 1

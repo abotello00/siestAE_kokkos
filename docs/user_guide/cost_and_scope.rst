@@ -104,7 +104,7 @@ Accuracy at that cost
   the core levels. The free atoms agree with NIST to 1e-6 Ha.
 * The **basis** is then the dominant error, as in SIESTA, and the all-electron basis needs the same care.
   Against the all-electron WIEN2k/FLEUR equations of state of 15 elemental crystals (:doc:`accuracy`), DZP
-  volumes are within 0-5 % (median :math:`\epsilon` 0.31); W, Au and Ge reach the ACWF "good" level. That is
+  volumes are within 0-5 % (median :math:`\epsilon` 0.43); only W reaches the ACWF "good" level. That is
   not yet precise enough to be a reference for pseudopotentials. First-row
   bond lengths with DZP are 1-4 % long (tutorial 5).
 * Relativity is in the Hamiltonian (ZORA) instead of the pseudopotential: valence levels of Pb agree with

@@ -202,7 +202,7 @@ Results: ``docs/design/acwf_results_tier2_tight.json``, ``acwf_results_tier3_tig
      - 0.68
      - 158
 
-tier3: median :math:`\epsilon` 0.067 (tier2 0.22, DZP 0.31), median :math:`\nu` 0.11; **14 of 15 crystals at
+tier3: median :math:`\epsilon` 0.067 (tier2 0.22, DZP 0.43), median :math:`\nu` 0.11; **14 of 15 crystals at
 the ACWF "good" level** (:math:`\epsilon \le 0.2`), 6 of them "excellent" (:math:`\le 0.06`: Na, Ge, Al, Cu,
 Mo, W); every V0 within 0.35 % of the reference (tier2: 1.2 %, DZP: 5 %).
 
