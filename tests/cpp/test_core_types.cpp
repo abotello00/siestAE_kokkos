@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -117,7 +118,7 @@ TEST_CASE("Structure volume and reciprocal lattice identity", "[core][types]") {
     }
 }
 
-TEST_CASE("Structure rejects mixed periodicity (slabs, wires; P4)", "[core][types]") {
+TEST_CASE("Structure rejects mixed periodicity (slabs, wires; R-P4)", "[core][types]") {
     Structure st;
     st.positions = {{0.0, 0.0, 0.0}};
     st.species_indices = {0};
@@ -144,7 +145,7 @@ TEST_CASE("SCFConfig and Observables DM_out invariants", "[core][invariants]") {
     bad_soc.nspin = 2;
     REQUIRE_THROWS_AS(bad_soc.validate(), std::invalid_argument);
 
-    SCFConfig bad_nc = cfg; // spin-orbit spinors without ZORA SOC (U5)
+    SCFConfig bad_nc = cfg; // spin-orbit spinors without ZORA SOC (R-U5)
     bad_nc.nspin = 8;
     REQUIRE_THROWS_AS(bad_nc.validate(), std::invalid_argument);
 
@@ -182,6 +183,18 @@ TEST_CASE("SparsePattern 64-bit offsets and JSON round-trip", "[core][io]") {
     REQUIRE(reparsed.structure.n_atoms() == 1);
     REQUIRE(reparsed.config.nspin == 2);
     REQUIRE(reparsed.config.xc_functional == XCFunctional::GgaPbe);
+
+    // Mixing settings round-trip; unknown values are errors, not silently ignored (R-U5).
+    input.config.mixing_mode = MixingMode::DensityMatrix;
+    input.config.mixer_kind = MixerKind::Broyden;
+    input.config.spin_mixing_mode = SpinMixingMode::Coupled;
+    const CaseInput mixed = parse_case_json_string(to_case_json_string(input));
+    REQUIRE(mixed.config.mixing_mode == MixingMode::DensityMatrix);
+    REQUIRE(mixed.config.mixer_kind == MixerKind::Broyden);
+    REQUIRE(mixed.config.spin_mixing_mode == SpinMixingMode::Coupled);
+    std::string bad = to_case_json_string(input);
+    bad.replace(bad.find("density_matrix"), 14, "density_matrx");
+    REQUIRE_THROWS_AS(parse_case_json_string(bad), std::invalid_argument);
 
     Observables obs;
     obs.outcome = SCFOutcome::Converged;

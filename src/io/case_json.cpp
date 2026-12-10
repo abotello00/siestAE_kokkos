@@ -42,6 +42,60 @@ core::RelativisticMode parse_rel_mode(const std::string& s) {
     throw std::invalid_argument("Unknown relativistic_mode: " + s);
 }
 
+std::string to_string(core::MixingMode mode) {
+    return mode == core::MixingMode::DensityMatrix ? "density_matrix" : "hamiltonian";
+}
+
+core::MixingMode parse_mixing_mode(const std::string& s) {
+    if (s == "hamiltonian") {
+        return core::MixingMode::Hamiltonian;
+    }
+    if (s == "density_matrix") {
+        return core::MixingMode::DensityMatrix;
+    }
+    throw std::invalid_argument("Unknown mixing_mode: " + s + " (hamiltonian or density_matrix)");
+}
+
+std::string to_string(core::MixerKind kind) {
+    switch (kind) {
+    case core::MixerKind::TikhonovPulay:
+        return "tikhonov_pulay";
+    case core::MixerKind::Broyden:
+        return "broyden";
+    case core::MixerKind::AdiisToPulay:
+        return "adiis_to_pulay";
+    }
+    return "tikhonov_pulay";
+}
+
+core::MixerKind parse_mixer_kind(const std::string& s) {
+    if (s == "tikhonov_pulay") {
+        return core::MixerKind::TikhonovPulay;
+    }
+    if (s == "broyden") {
+        return core::MixerKind::Broyden;
+    }
+    if (s == "adiis_to_pulay") {
+        return core::MixerKind::AdiisToPulay;
+    }
+    throw std::invalid_argument("Unknown mixer_kind: " + s +
+                                " (tikhonov_pulay, broyden or adiis_to_pulay)");
+}
+
+std::string to_string(core::SpinMixingMode mode) {
+    return mode == core::SpinMixingMode::Coupled ? "coupled" : "decoupled";
+}
+
+core::SpinMixingMode parse_spin_mixing_mode(const std::string& s) {
+    if (s == "coupled") {
+        return core::SpinMixingMode::Coupled;
+    }
+    if (s == "decoupled") {
+        return core::SpinMixingMode::Decoupled;
+    }
+    throw std::invalid_argument("Unknown spin_mixing_mode: " + s + " (coupled or decoupled)");
+}
+
 std::string to_string(core::GridTier tier) {
     switch (tier) {
     case core::GridTier::Light:
@@ -220,6 +274,16 @@ CaseInput parse_case_json_string(const std::string& json_text) {
         if (jc.contains("electronic_temperature_k")) {
             out.config.electronic_temperature_k = jc.at("electronic_temperature_k").get<double>();
         }
+        if (jc.contains("mixing_mode")) {
+            out.config.mixing_mode = parse_mixing_mode(jc.at("mixing_mode").get<std::string>());
+        }
+        if (jc.contains("mixer_kind")) {
+            out.config.mixer_kind = parse_mixer_kind(jc.at("mixer_kind").get<std::string>());
+        }
+        if (jc.contains("spin_mixing_mode")) {
+            out.config.spin_mixing_mode =
+                parse_spin_mixing_mode(jc.at("spin_mixing_mode").get<std::string>());
+        }
         if (jc.contains("w_base")) {
             out.config.w_base = jc.at("w_base").get<double>();
         }
@@ -310,6 +374,9 @@ std::string to_case_json_string(const CaseInput& input) {
     root["config"] = {
         {"nspin", input.config.nspin},
         {"electronic_temperature_k", input.config.electronic_temperature_k},
+        {"mixing_mode", to_string(input.config.mixing_mode)},
+        {"mixer_kind", to_string(input.config.mixer_kind)},
+        {"spin_mixing_mode", to_string(input.config.spin_mixing_mode)},
         {"w_base", input.config.w_base},
         {"n_hist", input.config.n_hist},
         {"max_scf_iter", input.config.max_scf_iter},

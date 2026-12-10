@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -717,16 +718,33 @@ void write_tight_binding(const std::string& path, const siesta_kokkos::scf::SCFR
 /// Run options of a case.json "config" object (shared by --run-scf and --optimize-basis).
 void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opts,
                           siesta_kokkos::io::CaseInput& case_in) {
-    if (jc.contains("mixer_kind")) {
-        case_in.config.mixer_kind = parse_mixer_any(jc.at("mixer_kind").get<std::string>());
-    }
-    if (jc.contains("mixing_mode")) {
-        const auto mm = jc.at("mixing_mode").get<std::string>();
-        if (mm == "hamiltonian") {
-            case_in.config.mixing_mode = siesta_kokkos::core::MixingMode::Hamiltonian;
-        } else if (mm == "density_matrix") {
-            case_in.config.mixing_mode = siesta_kokkos::core::MixingMode::DensityMatrix;
+    // SCFConfig keys (mixing included) are parsed by io::parse_case_json_string; the run options
+    // below are the rest. Unknown keys are reported, not silently dropped (OPEN_ISSUES R-U5).
+    static const std::set<std::string> kKnown = {
+        // SCFConfig (case_json.cpp)
+        "nspin", "electronic_temperature_k", "mixing_mode", "mixer_kind", "spin_mixing_mode",
+        "w_base", "n_hist", "max_scf_iter", "dm_tol", "h_tol", "enable_annealing",
+        "enable_symmetry", "l_hartree", "ewald_lmax", "relativistic_mode", "hartree_backend",
+        "grid_backend", "ewald_eta", "grid_tier", "xc_functional", "dispersion", "libxc_x_id",
+        "libxc_c_id",
+        // run options (here and in the run modes)
+        "basis_tier", "kmesh", "use_recommended_defaults", "frozen_core", "frozen_core_electrons",
+        "compute_forces_stress", "kshift", "net_charge", "energy_shift_ha", "energy_shift_tm_ha",
+        "energy_shift_heavy_ha", "split_norm", "semicore_zeta", "spectrum_tier", "spectrum_per_l",
+        "spectrum_rc_bohr", "valence_rcuts_bohr", "grid_n_rad", "grid_n_ang", "e_tol_ha",
+        "tight_binding_output", "band_kpoints", "pressure_ha_per_bohr3", "max_opt_evals"};
+    std::vector<std::string> unknown;
+    for (const auto& item : jc.items()) {
+        if (kKnown.count(item.key()) == 0) {
+            unknown.push_back(item.key());
         }
+    }
+    if (!unknown.empty()) {
+        std::cerr << "Warning: unknown case.json config key(s) ignored:";
+        for (const auto& k : unknown) {
+            std::cerr << ' ' << k;
+        }
+        std::cerr << '\n';
     }
     if (jc.contains("basis_tier")) {
         opts.basis_options.tier = parse_basis_tier_any(jc.at("basis_tier").get<std::string>());
