@@ -151,9 +151,9 @@ TEST_CASE("Two-center Hermiticity and 4th-order FD derivative check across s, p,
     };
 
     const int n_per_atom = basis.n_orb / 2;
-    // Check representative s, p, d orbitals on atom 0 vs atom 1
-    for (int mu = 0; mu < std::min(n_per_atom, 6); ++mu) {
-        for (int nu = n_per_atom; nu < std::min(basis.n_orb, n_per_atom + 6); ++nu) {
+    // Every orbital pair of atom 0 and atom 1 (core s/p, valence s/p, d polarisation: L <= 4)
+    for (int mu = 0; mu < n_per_atom; ++mu) {
+        for (int nu = n_per_atom; nu < basis.n_orb; ++nu) {
             std::int64_t target_e = -1;
             for (std::int64_t e = pat.row_ptr[static_cast<std::size_t>(mu)];
                  e < pat.row_ptr[static_cast<std::size_t>(mu + 1)]; ++e) {
