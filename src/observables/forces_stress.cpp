@@ -268,8 +268,8 @@ ForceStressResult compute_variational_forces_and_stress(
 
     // tau_grad (the ZORA kinetic weight) enters only the free-atom field forces and stresses of
     // evaluate_with_forces, not v_eff_loc (v_free_grid + v_h_sym). For scalar ZORA it is computed
-    // here; with spin-orbit it comes from the orbital pass (orb_fs) below, after which the Hartree
-    // forces are evaluated a second time with it (OPEN_ISSUES R-E6).
+    // here; with spin-orbit it comes from the orbital pass (orb_fs) below, after which only the
+    // free-field forces are added (the Hartree point sums run once, OPEN_ISSUES R-E6).
     std::vector<double> tau_grad;
     if (is_zora && !is_soc) {
         tau_grad = grid::compute_tau_grad_on_grid(structure, species, basis, pattern, grid,
@@ -277,9 +277,9 @@ ForceStressResult compute_variational_forces_and_stress(
     }
 
     out.stage_s[1] += lap();
-    const hartree::MultipoleHartreeForceData hf_prelim = hartree_ptr->evaluate_with_forces(
+    hartree::MultipoleHartreeForceData hf = hartree_ptr->evaluate_with_forces(
         structure, grid, rho_tot, config, tau_grad, is_zora && !is_soc, config.ewald_eta,
-        free_cache_ptr, sym_map_ptr);
+        free_cache_ptr, sym_map_ptr, !is_soc);
     out.stage_s[2] += lap();
 
     std::vector<double> v_h_sym(n_pts, 0.0);
@@ -290,10 +290,10 @@ ForceStressResult compute_variational_forces_and_stress(
     }
     std::vector<double> v_eff_loc(static_cast<std::size_t>(n_pot) * n_pts, 0.0);
     for (std::size_t p = 0; p < n_pts; ++p) {
-        v_h_sym[p] = 0.5 * (hf_prelim.eval.delta_vh_grid[p] + hf_prelim.phi_adj_grid[p]);
-        delta_rho[p] = rho_tot[p] - hf_prelim.eval.rho_free_grid[p];
+        v_h_sym[p] = 0.5 * (hf.eval.delta_vh_grid[p] + hf.phi_adj_grid[p]);
+        delta_rho[p] = rho_tot[p] - hf.eval.rho_free_grid[p];
         const double kz_p = is_zora ? k_zora[p] : 0.0;
-        const double v_es = hf_prelim.eval.v_free_grid[p] + v_h_sym[p];
+        const double v_es = hf.eval.v_free_grid[p] + v_h_sym[p];
         if (!is_nc) {
             for (int s = 0; s < nspin; ++s) {
                 const std::size_t off = static_cast<std::size_t>(s) * n_pts;
@@ -335,11 +335,9 @@ ForceStressResult compute_variational_forces_and_stress(
     out.raw_stress_orb_grid = orb_fs.raw_stress;
     out.stage_s[3] += lap();
 
-    const hartree::MultipoleHartreeForceData hf =
-        is_soc
-            ? hartree_ptr->evaluate_with_forces(structure, grid, rho_tot, config, orb_fs.tau_grad,
-                                                true, config.ewald_eta, free_cache_ptr, sym_map_ptr)
-            : hf_prelim;
+    if (is_soc) {
+        hartree_ptr->add_free_field_forces(structure, grid, rho_tot, orb_fs.tau_grad, true, hf);
+    }
     out.stage_s[2] += lap();
     out.hartree_stage_s[0] = hf.eval.stage_s[1];
     out.hartree_stage_s[1] = hf.free_field_s;

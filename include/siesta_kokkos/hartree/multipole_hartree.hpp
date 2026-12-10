@@ -455,6 +455,9 @@ public:
      *        \c v_free_grid without recomputing free-atom grid superposition.
      * @param sym_map Optional irreducible-atom multipole unfolding map (`nullptr` solves all
      * atoms).
+     * @param free_field_forces Compute \c f_free_fields and \c raw_stress_free_fields (false
+     *        leaves them zero, for a later \c add_free_field_forces with a \p tau_grad that
+     *        depends on this result, as with spin-orbit).
      * @return \c MultipoleHartreeForceData bundle.
      *
      * @par Invariants
@@ -463,13 +466,31 @@ public:
      * @par SIESTA/AE Mapping
      * Extends \c naefs / multipole Hartree with full analytical derivatives for forces and stress.
      */
-    [[nodiscard]] MultipoleHartreeForceData
-    evaluate_with_forces(const core::Structure& structure, const grid::BeckeGrid& grid,
-                         const std::vector<double>& rho_tot, const core::SCFConfig& config,
-                         const std::vector<double>& tau_grad = {}, bool atomic_zora = false,
-                         double eta_override = 0.0,
-                         const MultipoleHartreeResult* free_atom_cache = nullptr,
-                         const MultipoleSymmetryMap* sym_map = nullptr) const;
+    [[nodiscard]] MultipoleHartreeForceData evaluate_with_forces(
+        const core::Structure& structure, const grid::BeckeGrid& grid,
+        const std::vector<double>& rho_tot, const core::SCFConfig& config,
+        const std::vector<double>& tau_grad = {}, bool atomic_zora = false,
+        double eta_override = 0.0, const MultipoleHartreeResult* free_atom_cache = nullptr,
+        const MultipoleSymmetryMap* sym_map = nullptr, bool free_field_forces = true) const;
+
+    /**
+     * @brief Forces and virial of the rigid free-atom fields (\f$V^{\text{free}}\f$,
+     * \f$\rho^{\text{free}}\f$ and, with \p atomic_zora, the ZORA kinetic weight), written to
+     * \c f_free_fields, \c raw_stress_free_fields and \c free_field_s of \p hf.
+     *
+     * The last stage of \c evaluate_with_forces, separate so that spin-orbit, whose ZORA kinetic
+     * density comes from an orbital pass that needs \p hf, does not evaluate the Hartree point
+     * sums twice (OPEN_ISSUES R-E6).
+     *
+     * @param structure, grid, rho_tot As passed to \c evaluate_with_forces for \p hf.
+     * @param tau_grad ZORA gradient kinetic density on \p grid (empty if non-ZORA).
+     * @param atomic_zora Enable the ZORA \f$\partial k_w / \partial V^{\text{free}}\f$ term.
+     * @param hf Result of \c evaluate_with_forces on the same structure, grid and density.
+     */
+    void add_free_field_forces(const core::Structure& structure, const grid::BeckeGrid& grid,
+                               const std::vector<double>& rho_tot,
+                               const std::vector<double>& tau_grad, bool atomic_zora,
+                               MultipoleHartreeForceData& hf) const;
 
     /**
      * @brief Evaluate pairwise neutral-atom overlap \f$U_{IJ}^{\text{NA}}(R)\f$ and radial

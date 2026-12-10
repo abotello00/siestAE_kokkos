@@ -650,6 +650,61 @@ struct FreeShiftAtom {
     double r_max2;
 };
 
+/// Radius of the half cell diagonal: the largest distance from the cell centre to a corner.
+double half_cell_radius_of(const core::Structure& structure) {
+    double r = 0.0;
+    if (!structure.is_periodic()) {
+        return r;
+    }
+    const auto& A = structure.cell;
+    for (int s0 : {-1, 1}) {
+        for (int s1 : {-1, 1}) {
+            for (int s2 : {-1, 1}) {
+                const double vx = 0.5 * (s0 * A[0] + s1 * A[3] + s2 * A[6]);
+                const double vy = 0.5 * (s0 * A[1] + s1 * A[4] + s2 * A[7]);
+                const double vz = 0.5 * (s0 * A[2] + s1 * A[5] + s2 * A[8]);
+                r = std::max(r, std::sqrt(vx * vx + vy * vy + vz * vz));
+            }
+        }
+    }
+    return r;
+}
+
+/// Periodic images of the free-atom fields that can reach the wrapped grid points.
+std::vector<FreeShiftAtom> free_atom_images(const core::Structure& structure,
+                                            const std::vector<core::SpeciesData>& species) {
+    double max_rc_free = 0.0;
+    for (const auto& sp : species) {
+        max_rc_free = std::max(max_rc_free,
+                               std::max(sp.free_atom_density.r_cut, sp.free_atom_potential.r_cut));
+    }
+    const double free_bound = max_rc_free + half_cell_radius_of(structure) + 1.0;
+    const double free_bound2 = free_bound * free_bound;
+    const auto& A = structure.cell;
+    std::vector<FreeShiftAtom> list;
+    for (const auto& sh : enumerate_shift_list(structure, free_bound)) {
+        const double tx = sh[0] * A[0] + sh[1] * A[3] + sh[2] * A[6];
+        const double ty = sh[0] * A[1] + sh[1] * A[4] + sh[2] * A[7];
+        const double tz = sh[0] * A[2] + sh[1] * A[5] + sh[2] * A[8];
+        for (int j = 0; j < structure.n_atoms(); ++j) {
+            const auto ju = static_cast<std::size_t>(j);
+            const auto& sp = species[static_cast<std::size_t>(structure.species_indices[ju])];
+            const std::array<double, 3> p_sh{structure.positions[ju][0] + tx,
+                                             structure.positions[ju][1] + ty,
+                                             structure.positions[ju][2] + tz};
+            if (structure.is_periodic()) {
+                const double n2 = p_sh[0] * p_sh[0] + p_sh[1] * p_sh[1] + p_sh[2] * p_sh[2];
+                if (n2 > free_bound2) {
+                    continue;
+                }
+            }
+            const double rm = std::max(sp.free_atom_density.r_cut, sp.free_atom_potential.r_cut);
+            list.push_back({j, p_sh, rm * rm});
+        }
+    }
+    return list;
+}
+
 std::complex<double> neg_i_pow(int l) {
     const int lmod = l & 3;
     if (lmod == 0) {
@@ -716,23 +771,6 @@ std::vector<FlatSplineAdjoint> alloc_flat_adj(int n_atoms, int n_lm, const grid:
     return adj;
 }
 
-void reduce_flat_adj(int n_atoms, int n_lm, const std::vector<FlatSplineAdjoint>& src,
-                     std::vector<FlatSplineAdjoint>& dst) {
-    for (int ia = 0; ia < n_atoms; ++ia) {
-        const auto iu = static_cast<std::size_t>(ia);
-        for (int lm = 0; lm < n_lm; ++lm) {
-            const auto lmu = static_cast<std::size_t>(lm);
-            dst[iu].bar_q_lm[lmu] += src[iu].bar_q_lm[lmu];
-            dst[iu].bar_v_at_r0[lmu] += src[iu].bar_v_at_r0[lmu];
-        }
-        const std::size_t flat_sz = dst[iu].bar_y_flat.size();
-        for (std::size_t k = 0; k < flat_sz; ++k) {
-            dst[iu].bar_y_flat[k] += src[iu].bar_y_flat[k];
-            dst[iu].bar_y2_flat[k] += src[iu].bar_y2_flat[k];
-        }
-    }
-}
-
 /// Bytes of one per-chunk FlatSplineAdjoint set (all atoms) as allocated by alloc_flat_adj.
 std::size_t flat_adj_bytes(int n_atoms, int n_lm, const grid::BeckeGrid& grid) {
     std::size_t doubles = 0;
@@ -746,28 +784,64 @@ std::size_t flat_adj_bytes(int n_atoms, int n_lm, const grid::BeckeGrid& grid) {
 
 /**
  * Grid-point chunk count for HostExecSpace point loops. Depends only on the grid (never on the
- * thread count), so this stage's per-chunk partial-sum order is independent of the thread count.
+ * thread count or the memory), so the per-chunk partial-sum order is independent of both.
  * Targets ~128 points per chunk (enough parallel slack for symmetry-reduced irreducible grids of
  * a few thousand points; the former `n_points / 512` rule gave Si-64's 4,150-point grid only 8
- * chunks and capped Hartree at 8-way parallelism), at most 256 chunks, and few enough that the
- * per-chunk accumulators (`bytes_per_chunk` each) stay within a 512 MiB budget.
+ * chunks), at most 256. Loops with large per-chunk accumulators run the chunks in waves
+ * (`chunk_wave_size`, `for_chunk_waves`), so the memory no longer limits the chunk count (R-E1:
+ * a 512 MiB cap on all chunks at once left Si-216 with 46 chunks, the 48-core plateau of D-030).
  */
-std::int64_t point_chunk_count(std::int64_t n_points, std::size_t bytes_per_chunk) {
+std::int64_t point_chunk_count(std::int64_t n_points) {
     constexpr std::int64_t kPointsPerChunk = 128;
     constexpr std::int64_t kMaxChunks = 256;
-    constexpr std::size_t kAccumBudgetBytes = 512ULL * 1024ULL * 1024ULL;
-    std::int64_t n = std::clamp<std::int64_t>(n_points / kPointsPerChunk, 1, kMaxChunks);
-    if (bytes_per_chunk > 0) {
-        const auto by_mem = static_cast<std::int64_t>(kAccumBudgetBytes / bytes_per_chunk);
-        n = std::min<std::int64_t>(n, std::max<std::int64_t>(1, by_mem));
+    return std::clamp<std::int64_t>(n_points / kPointsPerChunk, 1, kMaxChunks);
+}
+
+/// Number of per-chunk accumulators held at once (R-E1): as many as fit a budget of
+/// max(512 MiB, 32 MiB per host thread). Only the parallelism depends on it, not the result.
+std::int64_t chunk_wave_size(std::int64_t n_chunks, std::size_t bytes_per_chunk) {
+    const auto n_thr = static_cast<std::size_t>(std::max(1, core::HostExecSpace::concurrency()));
+    const std::size_t budget = std::max<std::size_t>(512ULL << 20, n_thr * (32ULL << 20));
+    const auto by_mem =
+        static_cast<std::int64_t>(budget / std::max<std::size_t>(1, bytes_per_chunk));
+    return std::clamp<std::int64_t>(by_mem, 1, std::max<std::int64_t>(1, n_chunks));
+}
+
+/**
+ * Runs chunks [0, n_chunks) in waves of at most \p wave (R-E1). \p compute(cid, slot) works on
+ * chunk cid with accumulator slot = cid - first chunk of the wave, and must reset the slot
+ * first; \p reduce(n_used) then adds slots 0 .. n_used - 1 in order. The chunks therefore reach
+ * the totals in index order for every wave size: bitwise identical to holding all of them.
+ */
+template <class Compute, class Reduce>
+void for_chunk_waves(const char* label, std::int64_t n_chunks, std::int64_t wave, Compute&& compute,
+                     Reduce&& reduce) {
+    for (std::int64_t c0 = 0; c0 < n_chunks; c0 += wave) {
+        const std::int64_t c1 = std::min(n_chunks, c0 + wave);
+        Kokkos::parallel_for(
+            label,
+            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(c0, c1),
+            [&](const std::int64_t cid) { compute(cid, static_cast<std::size_t>(cid - c0)); });
+        Kokkos::fence();
+        reduce(static_cast<std::size_t>(c1 - c0));
     }
-    return n;
+}
+
+/// Sets every entry of one per-chunk adjoint set to zero.
+void zero_flat_adj(std::vector<FlatSplineAdjoint>& adj) {
+    for (auto& a : adj) {
+        std::fill(a.bar_y_flat.begin(), a.bar_y_flat.end(), 0.0);
+        std::fill(a.bar_y2_flat.begin(), a.bar_y2_flat.end(), 0.0);
+        std::fill(a.bar_v_at_r0.begin(), a.bar_v_at_r0.end(), 0.0);
+        std::fill(a.bar_q_lm.begin(), a.bar_q_lm.end(), 0.0);
+    }
 }
 
 /// Deterministic parallel reduction of per-chunk spline adjoints into `dst`: parallel over atoms,
 /// chunks summed in index order per element (bitwise identical to sequential reduce_flat_adj).
-void reduce_flat_adj_chunks(int n_atoms, int n_lm,
-                            const std::vector<std::vector<FlatSplineAdjoint>>& chunks,
+/// \p get(c) returns the adjoint set of slot c < n_used.
+template <class Get>
+void reduce_flat_adj_chunks(int n_atoms, int n_lm, std::size_t n_used, Get&& get,
                             std::vector<FlatSplineAdjoint>& dst) {
     Kokkos::parallel_for(
         "siesta_kokkos_reduce_chunk_adj",
@@ -775,8 +849,8 @@ void reduce_flat_adj_chunks(int n_atoms, int n_lm,
         [&](const int ia) {
             const auto iu = static_cast<std::size_t>(ia);
             auto& d = dst[iu];
-            for (const auto& src_all : chunks) {
-                const auto& src = src_all[iu];
+            for (std::size_t c = 0; c < n_used; ++c) {
+                const FlatSplineAdjoint& src = get(c)[iu];
                 for (int lm = 0; lm < n_lm; ++lm) {
                     const auto lmu = static_cast<std::size_t>(lm);
                     d.bar_q_lm[lmu] += src.bar_q_lm[lmu];
@@ -1342,20 +1416,7 @@ MultipoleHartreeEngine::evaluate_free_atom_fields(const core::Structure& structu
     res.delta_vh_grid.assign(n_pts, 0.0);
 
     const auto& A = structure.cell;
-    double half_cell_radius = 0.0;
-    if (structure.is_periodic()) {
-        for (int s0 : {-1, 1}) {
-            for (int s1 : {-1, 1}) {
-                for (int s2 : {-1, 1}) {
-                    const double vx = 0.5 * (s0 * A[0] + s1 * A[3] + s2 * A[6]);
-                    const double vy = 0.5 * (s0 * A[1] + s1 * A[4] + s2 * A[7]);
-                    const double vz = 0.5 * (s0 * A[2] + s1 * A[5] + s2 * A[8]);
-                    half_cell_radius =
-                        std::max(half_cell_radius, std::sqrt(vx * vx + vy * vy + vz * vz));
-                }
-            }
-        }
-    }
+    const double half_cell_radius = half_cell_radius_of(structure);
     const auto B_cell =
         structure.is_periodic() ? structure.reciprocal_cell() : std::array<double, 9>{};
 
@@ -1448,7 +1509,7 @@ MultipoleHartreeEngine::evaluate_free_atom_fields(const core::Structure& structu
         }
     }
 
-    const std::int64_t n_chunks = point_chunk_count(grid.n_points, 0);
+    const std::int64_t n_chunks = point_chunk_count(grid.n_points);
     Kokkos::parallel_for(
         "siesta_kokkos_vfree_grid",
         Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0, n_chunks),
@@ -1532,20 +1593,7 @@ MultipoleHartreeEngine::evaluate(const core::Structure& structure, const grid::B
     }
 
     const auto& A = structure.cell;
-    double half_cell_radius = 0.0;
-    if (structure.is_periodic()) {
-        for (int s0 : {-1, 1}) {
-            for (int s1 : {-1, 1}) {
-                for (int s2 : {-1, 1}) {
-                    const double vx = 0.5 * (s0 * A[0] + s1 * A[3] + s2 * A[6]);
-                    const double vy = 0.5 * (s0 * A[1] + s1 * A[4] + s2 * A[7]);
-                    const double vz = 0.5 * (s0 * A[2] + s1 * A[5] + s2 * A[8]);
-                    half_cell_radius =
-                        std::max(half_cell_radius, std::sqrt(vx * vx + vy * vy + vz * vz));
-                }
-            }
-        }
-    }
+    const double half_cell_radius = half_cell_radius_of(structure);
     const auto B_cell =
         structure.is_periodic() ? structure.reciprocal_cell() : std::array<double, 9>{};
 
@@ -1579,19 +1627,23 @@ MultipoleHartreeEngine::evaluate(const core::Structure& structure, const grid::B
     //    thread with atomic adjoint accumulation (multipole_device.cpp).
     const bool on_device = hartree_on_device(config);
     std::vector<FlatSplineAdjoint> adj_acc;
-    const std::int64_t n_chunks = point_chunk_count(
-        grid.n_points, compute_sym_potential ? flat_adj_bytes(n_atoms, n_lm, grid) : 0);
+    const std::int64_t n_chunks = point_chunk_count(grid.n_points);
     std::vector<std::vector<FlatSplineAdjoint>> chunk_adjs;
     if (compute_sym_potential) {
         adj_acc = alloc_flat_adj(n_atoms, n_lm, grid);
     }
-    const auto alloc_chunk_adjs = [&]() {
+    // Chunks per wave (R-E1); the periodic loop also keeps one n_g reciprocal sum per chunk.
+    const auto alloc_chunk_adjs = [&](std::size_t extra_bytes) {
+        const std::int64_t wave = chunk_wave_size(
+            n_chunks,
+            compute_sym_potential ? flat_adj_bytes(n_atoms, n_lm, grid) + extra_bytes : 0);
         if (compute_sym_potential) {
-            chunk_adjs.resize(static_cast<std::size_t>(n_chunks));
+            chunk_adjs.resize(static_cast<std::size_t>(wave));
             for (auto& cadj : chunk_adjs) {
                 cadj = alloc_flat_adj(n_atoms, n_lm, grid);
             }
         }
+        return wave;
     };
     detail::DevicePointProblem dprob;
     dprob.coords = &grid.coords;
@@ -1611,52 +1663,52 @@ MultipoleHartreeEngine::evaluate(const core::Structure& structure, const grid::B
         res.device_s = detail::dvh_points_device(
             dprob, res.delta_vh_grid, compute_sym_potential ? &adj_acc : nullptr, nullptr);
     } else if (!structure.is_periodic()) {
-        alloc_chunk_adjs();
-        Kokkos::parallel_for(
-            "siesta_kokkos_dvh_mol",
-            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0,
-                                                                                        n_chunks),
-            [&](const std::int64_t cid) {
-                const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
-                const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
-                auto* cadj_ptr =
-                    compute_sym_potential ? &chunk_adjs[static_cast<std::size_t>(cid)] : nullptr;
-                std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
-                double dummy_gx = 0.0, dummy_gy = 0.0, dummy_gz = 0.0;
+        const std::int64_t wave = alloc_chunk_adjs(0);
+        const auto mol_chunk = [&](const std::int64_t cid, const std::size_t slot) {
+            const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
+            const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
+            auto* cadj_ptr = compute_sym_potential ? &chunk_adjs[slot] : nullptr;
+            if (cadj_ptr != nullptr) {
+                zero_flat_adj(*cadj_ptr);
+            }
+            std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
+            double dummy_gx = 0.0, dummy_gy = 0.0, dummy_gz = 0.0;
 
-                for (std::int64_t p = p_beg; p < p_end; ++p) {
-                    const auto pu = static_cast<std::size_t>(p);
-                    const auto& pt = grid.coords[pu];
-                    const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
-                    double vh = 0.0;
-                    for (int j = 0; j < n_atoms; ++j) {
-                        const auto ju = static_cast<std::size_t>(j);
-                        const double dx = pt[0] - structure.positions[ju][0];
-                        const double dy = pt[1] - structure.positions[ju][1];
-                        const double dz = pt[2] - structure.positions[ju][2];
-                        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-                        core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
-                                                            nullptr);
-                        if (cadj_ptr != nullptr) {
-                            vh += accum_atom_dv_flat<false, false, true>(
-                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                c_buf.data(), nullptr, nullptr, nullptr, &(*cadj_ptr)[ju], dummy_gx,
-                                dummy_gy, dummy_gz);
-                        } else {
-                            vh += accum_atom_dv_flat<false, false, false>(
-                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                c_buf.data(), nullptr, nullptr, nullptr, nullptr, dummy_gx,
-                                dummy_gy, dummy_gz);
-                        }
+            for (std::int64_t p = p_beg; p < p_end; ++p) {
+                const auto pu = static_cast<std::size_t>(p);
+                const auto& pt = grid.coords[pu];
+                const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
+                double vh = 0.0;
+                for (int j = 0; j < n_atoms; ++j) {
+                    const auto ju = static_cast<std::size_t>(j);
+                    const double dx = pt[0] - structure.positions[ju][0];
+                    const double dy = pt[1] - structure.positions[ju][1];
+                    const double dz = pt[2] - structure.positions[ju][2];
+                    const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(), nullptr);
+                    if (cadj_ptr != nullptr) {
+                        vh += accum_atom_dv_flat<false, false, true>(
+                            atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                            c_buf.data(), nullptr, nullptr, nullptr, &(*cadj_ptr)[ju], dummy_gx,
+                            dummy_gy, dummy_gz);
+                    } else {
+                        vh += accum_atom_dv_flat<false, false, false>(
+                            atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                            c_buf.data(), nullptr, nullptr, nullptr, nullptr, dummy_gx, dummy_gy,
+                            dummy_gz);
                     }
-                    res.delta_vh_grid[pu] = vh;
+                }
+                res.delta_vh_grid[pu] = vh;
+            }
+        };
+        for_chunk_waves(
+            "siesta_kokkos_dvh_mol", n_chunks, wave, mol_chunk, [&](const std::size_t n_used) {
+                if (compute_sym_potential) {
+                    reduce_flat_adj_chunks(
+                        n_atoms, n_lm, n_used,
+                        [&](std::size_t c) -> const auto& { return chunk_adjs[c]; }, adj_acc);
                 }
             });
-        Kokkos::fence();
-
-        if (compute_sym_potential) {
-            reduce_flat_adj_chunks(n_atoms, n_lm, chunk_adjs, adj_acc);
-        }
     } else {
         const double e_param = choose_ewald_eta(structure, eta_override);
         const double omega = structure.volume();
@@ -1800,105 +1852,105 @@ MultipoleHartreeEngine::evaluate(const core::Structure& structure, const grid::B
                 }
             }
         } else {
-            alloc_chunk_adjs();
+            const std::int64_t wave = alloc_chunk_adjs(n_g * sizeof(std::complex<double>));
             std::vector<std::vector<std::complex<double>>> chunk_wtot;
             if (compute_sym_potential && n_g > 0) {
                 chunk_wtot.assign(
-                    static_cast<std::size_t>(n_chunks),
+                    static_cast<std::size_t>(wave),
                     std::vector<std::complex<double>>(n_g, std::complex<double>(0.0, 0.0)));
             }
 
-            Kokkos::parallel_for(
-                "siesta_kokkos_dvh_pbc",
-                Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(
-                    0, n_chunks),
-                [&](const std::int64_t cid) {
-                    const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
-                    const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
-                    auto* cadj_ptr = compute_sym_potential
-                                         ? &chunk_adjs[static_cast<std::size_t>(cid)]
-                                         : nullptr;
-                    auto* wtot_ptr = (compute_sym_potential && n_g > 0)
-                                         ? &chunk_wtot[static_cast<std::size_t>(cid)]
-                                         : nullptr;
-                    std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
-                    std::vector<double> gam_buf(static_cast<std::size_t>(l_hart + 1));
-                    std::vector<std::complex<double>> e0(static_cast<std::size_t>(m_max[0] + 1));
-                    std::vector<std::complex<double>> e1(
-                        static_cast<std::size_t>(2 * m_max[1] + 1));
-                    std::vector<std::complex<double>> e2(
-                        static_cast<std::size_t>(2 * m_max[2] + 1));
-                    double dummy_gx = 0.0, dummy_gy = 0.0, dummy_gz = 0.0;
+            const auto pbc_chunk = [&](const std::int64_t cid, const std::size_t slot) {
+                const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
+                const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
+                auto* cadj_ptr = compute_sym_potential ? &chunk_adjs[slot] : nullptr;
+                auto* wtot_ptr = (compute_sym_potential && n_g > 0) ? &chunk_wtot[slot] : nullptr;
+                if (cadj_ptr != nullptr) {
+                    zero_flat_adj(*cadj_ptr);
+                }
+                if (wtot_ptr != nullptr) {
+                    std::fill(wtot_ptr->begin(), wtot_ptr->end(), std::complex<double>(0.0, 0.0));
+                }
+                std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
+                std::vector<double> gam_buf(static_cast<std::size_t>(l_hart + 1));
+                std::vector<std::complex<double>> e0(static_cast<std::size_t>(m_max[0] + 1));
+                std::vector<std::complex<double>> e1(static_cast<std::size_t>(2 * m_max[1] + 1));
+                std::vector<std::complex<double>> e2(static_cast<std::size_t>(2 * m_max[2] + 1));
+                double dummy_gx = 0.0, dummy_gy = 0.0, dummy_gz = 0.0;
 
-                    for (std::int64_t p = p_beg; p < p_end; ++p) {
-                        const auto pu = static_cast<std::size_t>(p);
-                        std::array<double, 3> w_frac{0.0, 0.0, 0.0};
-                        const auto pt = wrap_pbc_point(structure, B_cell, grid.coords[pu], &w_frac);
-                        const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
+                for (std::int64_t p = p_beg; p < p_end; ++p) {
+                    const auto pu = static_cast<std::size_t>(p);
+                    std::array<double, 3> w_frac{0.0, 0.0, 0.0};
+                    const auto pt = wrap_pbc_point(structure, B_cell, grid.coords[pu], &w_frac);
+                    const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
 
-                        double vh_real = 0.0;
-                        for (const auto& ra : real_atom_list) {
-                            const double dx = pt[0] - ra.pos[0];
-                            const double dy = pt[1] - ra.pos[1];
-                            const double dz = pt[2] - ra.pos[2];
-                            const double r2 = dx * dx + dy * dy + dz * dz;
-                            if (r2 > r_cut_real2) {
-                                continue;
-                            }
-                            const int j = ra.j;
-                            const auto ju = static_cast<std::size_t>(j);
-                            const double r = std::sqrt(r2);
-                            core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
-                                                                nullptr);
-                            eval_gaussian_multipole_gamma(l_hart, e_param, r, gam_buf.data());
-                            if (cadj_ptr != nullptr) {
-                                vh_real += accum_atom_dv_flat<true, false, true>(
-                                    atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                    c_buf.data(), nullptr, gam_buf.data(), nullptr,
-                                    &(*cadj_ptr)[ju], dummy_gx, dummy_gy, dummy_gz);
-                            } else {
-                                vh_real += accum_atom_dv_flat<true, false, false>(
-                                    atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                    c_buf.data(), nullptr, gam_buf.data(), nullptr, nullptr,
-                                    dummy_gx, dummy_gy, dummy_gz);
-                            }
+                    double vh_real = 0.0;
+                    for (const auto& ra : real_atom_list) {
+                        const double dx = pt[0] - ra.pos[0];
+                        const double dy = pt[1] - ra.pos[1];
+                        const double dz = pt[2] - ra.pos[2];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 > r_cut_real2) {
+                            continue;
                         }
-
-                        fill_phase_tables(w_frac[0], w_frac[1], w_frac[2], m_max, e0, e1, e2);
-                        double vh_rec = 0.0;
-                        if (wtot_ptr != nullptr) {
-                            for (std::size_t gi = 0; gi < n_g; ++gi) {
-                                const auto& gt = g_terms[gi];
-                                const std::complex<double> ep =
-                                    e0[static_cast<std::size_t>(gt.m1)] *
-                                    (e1[static_cast<std::size_t>(gt.m2_off)] *
-                                     e2[static_cast<std::size_t>(gt.m3_off)]);
-                                vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
-                                (*wtot_ptr)[gi] += a_p * ep;
-                            }
+                        const int j = ra.j;
+                        const auto ju = static_cast<std::size_t>(j);
+                        const double r = std::sqrt(r2);
+                        core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
+                                                            nullptr);
+                        eval_gaussian_multipole_gamma(l_hart, e_param, r, gam_buf.data());
+                        if (cadj_ptr != nullptr) {
+                            vh_real += accum_atom_dv_flat<true, false, true>(
+                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                                c_buf.data(), nullptr, gam_buf.data(), nullptr, &(*cadj_ptr)[ju],
+                                dummy_gx, dummy_gy, dummy_gz);
                         } else {
-                            for (std::size_t gi = 0; gi < n_g; ++gi) {
-                                const auto& gt = g_terms[gi];
-                                const std::complex<double> ep =
-                                    e0[static_cast<std::size_t>(gt.m1)] *
-                                    (e1[static_cast<std::size_t>(gt.m2_off)] *
-                                     e2[static_cast<std::size_t>(gt.m3_off)]);
-                                vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
-                            }
+                            vh_real += accum_atom_dv_flat<true, false, false>(
+                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                                c_buf.data(), nullptr, gam_buf.data(), nullptr, nullptr, dummy_gx,
+                                dummy_gy, dummy_gz);
                         }
-                        res.delta_vh_grid[pu] = vh_real + vh_rec + v_bg;
+                    }
+
+                    fill_phase_tables(w_frac[0], w_frac[1], w_frac[2], m_max, e0, e1, e2);
+                    double vh_rec = 0.0;
+                    if (wtot_ptr != nullptr) {
+                        for (std::size_t gi = 0; gi < n_g; ++gi) {
+                            const auto& gt = g_terms[gi];
+                            const std::complex<double> ep =
+                                e0[static_cast<std::size_t>(gt.m1)] *
+                                (e1[static_cast<std::size_t>(gt.m2_off)] *
+                                 e2[static_cast<std::size_t>(gt.m3_off)]);
+                            vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
+                            (*wtot_ptr)[gi] += a_p * ep;
+                        }
+                    } else {
+                        for (std::size_t gi = 0; gi < n_g; ++gi) {
+                            const auto& gt = g_terms[gi];
+                            const std::complex<double> ep =
+                                e0[static_cast<std::size_t>(gt.m1)] *
+                                (e1[static_cast<std::size_t>(gt.m2_off)] *
+                                 e2[static_cast<std::size_t>(gt.m3_off)]);
+                            vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
+                        }
+                    }
+                    res.delta_vh_grid[pu] = vh_real + vh_rec + v_bg;
+                }
+            };
+            for_chunk_waves(
+                "siesta_kokkos_dvh_pbc", n_chunks, wave, pbc_chunk, [&](const std::size_t n_used) {
+                    if (!compute_sym_potential) {
+                        return;
+                    }
+                    reduce_flat_adj_chunks(
+                        n_atoms, n_lm, n_used,
+                        [&](std::size_t c) -> const auto& { return chunk_adjs[c]; }, adj_acc);
+                    for (std::size_t c = 0; c < n_used && n_g > 0; ++c) {
+                        for (std::size_t gi = 0; gi < n_g; ++gi) {
+                            w_tot_all[gi] += chunk_wtot[c][gi];
+                        }
                     }
                 });
-            Kokkos::fence();
-
-            if (compute_sym_potential) {
-                reduce_flat_adj_chunks(n_atoms, n_lm, chunk_adjs, adj_acc);
-                for (const auto& cwt : chunk_wtot) {
-                    for (std::size_t gi = 0; gi < n_g; ++gi) {
-                        w_tot_all[gi] += cwt[gi];
-                    }
-                }
-            }
         } // host point loop
 
         if (compute_sym_potential) {
@@ -1965,7 +2017,8 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
     const core::Structure& structure, const grid::BeckeGrid& grid,
     const std::vector<double>& rho_tot, const core::SCFConfig& config,
     const std::vector<double>& tau_grad, bool atomic_zora, double eta_override,
-    const MultipoleHartreeResult* free_atom_cache, const MultipoleSymmetryMap* sym_map) const {
+    const MultipoleHartreeResult* free_atom_cache, const MultipoleSymmetryMap* sym_map,
+    bool free_field_forces) const {
     structure.validate();
     config.validate();
     const std::size_t n_pts = static_cast<std::size_t>(grid.n_points);
@@ -1994,20 +2047,7 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
 
     const auto& A = structure.cell;
     const double omega = structure.volume();
-    double half_cell_radius = 0.0;
-    if (structure.is_periodic()) {
-        for (int s0 : {-1, 1}) {
-            for (int s1 : {-1, 1}) {
-                for (int s2 : {-1, 1}) {
-                    const double vx = 0.5 * (s0 * A[0] + s1 * A[3] + s2 * A[6]);
-                    const double vy = 0.5 * (s0 * A[1] + s1 * A[4] + s2 * A[7]);
-                    const double vz = 0.5 * (s0 * A[2] + s1 * A[5] + s2 * A[8]);
-                    half_cell_radius =
-                        std::max(half_cell_radius, std::sqrt(vx * vx + vy * vy + vz * vz));
-                }
-            }
-        }
-    }
+    const double half_cell_radius = half_cell_radius_of(structure);
     const auto B_cell =
         structure.is_periodic() ? structure.reciprocal_cell() : std::array<double, 9>{};
 
@@ -2092,34 +2132,9 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
     res.e_na_pair_ha = e_na_pair;
 
     // 2. Superpose rho_free and V_free onto grid (reusing cache when provided)
-    const double free_bound = max_rc_free + half_cell_radius + 1.0;
-    const double free_bound2 = free_bound * free_bound;
-    const auto free_shifts = enumerate_shift_list(structure, free_bound);
-    std::vector<FreeShiftAtom> free_atom_list;
-    for (const auto& sh : free_shifts) {
-        const double tx = sh[0] * A[0] + sh[1] * A[3] + sh[2] * A[6];
-        const double ty = sh[0] * A[1] + sh[1] * A[4] + sh[2] * A[7];
-        const double tz = sh[0] * A[2] + sh[1] * A[5] + sh[2] * A[8];
-        for (int j = 0; j < n_atoms; ++j) {
-            const auto ju = static_cast<std::size_t>(j);
-            const auto jsp = static_cast<std::size_t>(structure.species_indices[ju]);
-            const auto& sp = species_[jsp];
-            const std::array<double, 3> p_sh{structure.positions[ju][0] + tx,
-                                             structure.positions[ju][1] + ty,
-                                             structure.positions[ju][2] + tz};
-            if (structure.is_periodic()) {
-                const double n2 = p_sh[0] * p_sh[0] + p_sh[1] * p_sh[1] + p_sh[2] * p_sh[2];
-                if (n2 > free_bound2) {
-                    continue;
-                }
-            }
-            const double rm = std::max(sp.free_atom_density.r_cut, sp.free_atom_potential.r_cut);
-            free_atom_list.push_back({j, p_sh, rm * rm});
-        }
-    }
+    const std::vector<FreeShiftAtom> free_atom_list = free_atom_images(structure, species_);
 
-    const std::int64_t n_chunks =
-        std::min<std::int64_t>(std::max<std::int64_t>(1, grid.n_points / 512), 64);
+    const std::int64_t n_chunks = point_chunk_count(grid.n_points);
     const bool use_free_cache =
         (free_atom_cache != nullptr && free_atom_cache->v_free_grid.size() == n_pts &&
          free_atom_cache->rho_free_grid.size() == n_pts);
@@ -2247,97 +2262,104 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
             std::array<double, 9> raw_stress = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
             std::vector<FlatSplineAdjoint> adj;
         };
-        std::vector<ChunkMol> chunks(static_cast<std::size_t>(n_chunks));
+        const std::int64_t wave = chunk_wave_size(n_chunks, flat_adj_bytes(n_atoms, n_lm, grid) +
+                                                                static_cast<std::size_t>(n_atoms) *
+                                                                    sizeof(std::array<double, 3>));
+        std::vector<ChunkMol> chunks(static_cast<std::size_t>(wave));
         for (auto& ch : chunks) {
             ch.f.assign(static_cast<std::size_t>(n_atoms), {0.0, 0.0, 0.0});
             ch.adj = alloc_flat_adj(n_atoms, n_lm, grid);
         }
 
-        Kokkos::parallel_for(
-            "siesta_kokkos_dvh_mol_fs",
-            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0,
-                                                                                        n_chunks),
-            [&](const std::int64_t cid) {
-                auto& ch = chunks[static_cast<std::size_t>(cid)];
-                const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
-                const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
-                std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
-                std::vector<double> dc_buf(static_cast<std::size_t>(3 * n_lm));
+        const auto mol_fs_chunk = [&](const std::int64_t cid, const std::size_t slot) {
+            auto& ch = chunks[slot];
+            std::fill(ch.f.begin(), ch.f.end(), std::array<double, 3>{0.0, 0.0, 0.0});
+            ch.raw_stress.fill(0.0);
+            zero_flat_adj(ch.adj);
+            const std::int64_t p_beg = (cid * grid.n_points) / n_chunks;
+            const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_chunks;
+            std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
+            std::vector<double> dc_buf(static_cast<std::size_t>(3 * n_lm));
 
-                for (std::int64_t p = p_beg; p < p_end; ++p) {
-                    const auto pu = static_cast<std::size_t>(p);
-                    const auto& pt = grid.coords[pu];
-                    const int ia_owner = grid.atom_of_point[pu];
-                    const auto ia_ownu = static_cast<std::size_t>(ia_owner);
-                    const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
-                    double vh = 0.0;
+            for (std::int64_t p = p_beg; p < p_end; ++p) {
+                const auto pu = static_cast<std::size_t>(p);
+                const auto& pt = grid.coords[pu];
+                const int ia_owner = grid.atom_of_point[pu];
+                const auto ia_ownu = static_cast<std::size_t>(ia_owner);
+                const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
+                double vh = 0.0;
 
-                    for (int j = 0; j < n_atoms; ++j) {
-                        const auto ju = static_cast<std::size_t>(j);
-                        const double dx = pt[0] - structure.positions[ju][0];
-                        const double dy = pt[1] - structure.positions[ju][1];
-                        const double dz = pt[2] - structure.positions[ju][2];
-                        const double r2 = dx * dx + dy * dy + dz * dz;
-                        const double r = std::sqrt(r2);
-                        const bool active_geom = (j != ia_owner) && (r > 1.0e-12);
-                        core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
-                                                            active_geom ? dc_buf.data() : nullptr);
+                for (int j = 0; j < n_atoms; ++j) {
+                    const auto ju = static_cast<std::size_t>(j);
+                    const double dx = pt[0] - structure.positions[ju][0];
+                    const double dy = pt[1] - structure.positions[ju][1];
+                    const double dz = pt[2] - structure.positions[ju][2];
+                    const double r2 = dx * dx + dy * dy + dz * dz;
+                    const double r = std::sqrt(r2);
+                    const bool active_geom = (j != ia_owner) && (r > 1.0e-12);
+                    core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
+                                                        active_geom ? dc_buf.data() : nullptr);
 
-                        double grad_dx = 0.0, grad_dy = 0.0, grad_dz = 0.0;
-                        if (active_geom) {
-                            vh += accum_atom_dv_flat<false, true, true>(
-                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                c_buf.data(), dc_buf.data(), nullptr, nullptr, &ch.adj[ju], grad_dx,
-                                grad_dy, grad_dz);
+                    double grad_dx = 0.0, grad_dy = 0.0, grad_dz = 0.0;
+                    if (active_geom) {
+                        vh += accum_atom_dv_flat<false, true, true>(
+                            atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                            c_buf.data(), dc_buf.data(), nullptr, nullptr, &ch.adj[ju], grad_dx,
+                            grad_dy, grad_dz);
 
-                            const double gx = a_p * grad_dx;
-                            const double gy = a_p * grad_dy;
-                            const double gz = a_p * grad_dz;
-                            ch.f[ia_ownu][0] -= gx;
-                            ch.f[ia_ownu][1] -= gy;
-                            ch.f[ia_ownu][2] -= gz;
-                            ch.f[ju][0] += gx;
-                            ch.f[ju][1] += gy;
-                            ch.f[ju][2] += gz;
+                        const double gx = a_p * grad_dx;
+                        const double gy = a_p * grad_dy;
+                        const double gz = a_p * grad_dz;
+                        ch.f[ia_ownu][0] -= gx;
+                        ch.f[ia_ownu][1] -= gy;
+                        ch.f[ia_ownu][2] -= gz;
+                        ch.f[ju][0] += gx;
+                        ch.f[ju][1] += gy;
+                        ch.f[ju][2] += gz;
 
-                            const double vx =
-                                structure.positions[ia_ownu][0] - structure.positions[ju][0];
-                            const double vy =
-                                structure.positions[ia_ownu][1] - structure.positions[ju][1];
-                            const double vz =
-                                structure.positions[ia_ownu][2] - structure.positions[ju][2];
-                            const double gvec[3] = {gx, gy, gz};
-                            const double vvec[3] = {vx, vy, vz};
-                            for (int al = 0; al < 3; ++al) {
-                                for (int be = 0; be < 3; ++be) {
-                                    ch.raw_stress[static_cast<std::size_t>(al + 3 * be)] +=
-                                        (gvec[al] * vvec[be]) / omega;
+                        const double vx =
+                            structure.positions[ia_ownu][0] - structure.positions[ju][0];
+                        const double vy =
+                            structure.positions[ia_ownu][1] - structure.positions[ju][1];
+                        const double vz =
+                            structure.positions[ia_ownu][2] - structure.positions[ju][2];
+                        const double gvec[3] = {gx, gy, gz};
+                        const double vvec[3] = {vx, vy, vz};
+                        for (int al = 0; al < 3; ++al) {
+                            for (int be = 0; be < 3; ++be) {
+                                ch.raw_stress[static_cast<std::size_t>(al + 3 * be)] +=
+                                    (gvec[al] * vvec[be]) / omega;
+                            }
+                        }
+                    } else {
+                        vh += accum_atom_dv_flat<false, false, true>(
+                            atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                            c_buf.data(), nullptr, nullptr, nullptr, &ch.adj[ju], grad_dx, grad_dy,
+                            grad_dz);
+                    }
+                }
+                res.delta_vh_grid[pu] = vh;
+            }
+        };
+        for_chunk_waves("siesta_kokkos_dvh_mol_fs", n_chunks, wave, mol_fs_chunk,
+                        [&](const std::size_t n_used) {
+                            for (std::size_t c = 0; c < n_used; ++c) {
+                                const auto& ch = chunks[c];
+                                for (int ia = 0; ia < n_atoms; ++ia) {
+                                    const auto iu = static_cast<std::size_t>(ia);
+                                    out.f_hartree_geom[iu][0] += ch.f[iu][0];
+                                    out.f_hartree_geom[iu][1] += ch.f[iu][1];
+                                    out.f_hartree_geom[iu][2] += ch.f[iu][2];
+                                }
+                                for (std::size_t k = 0; k < 9; ++k) {
+                                    out.raw_stress_hartree_geom[k] += ch.raw_stress[k];
                                 }
                             }
-                        } else {
-                            vh += accum_atom_dv_flat<false, false, true>(
-                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                c_buf.data(), nullptr, nullptr, nullptr, &ch.adj[ju], grad_dx,
-                                grad_dy, grad_dz);
-                        }
-                    }
-                    res.delta_vh_grid[pu] = vh;
-                }
-            });
-        Kokkos::fence();
-
-        for (const auto& ch : chunks) {
-            for (int ia = 0; ia < n_atoms; ++ia) {
-                const auto iu = static_cast<std::size_t>(ia);
-                out.f_hartree_geom[iu][0] += ch.f[iu][0];
-                out.f_hartree_geom[iu][1] += ch.f[iu][1];
-                out.f_hartree_geom[iu][2] += ch.f[iu][2];
-            }
-            reduce_flat_adj(n_atoms, n_lm, ch.adj, adj_acc);
-            for (std::size_t k = 0; k < 9; ++k) {
-                out.raw_stress_hartree_geom[k] += ch.raw_stress[k];
-            }
-        }
+                            reduce_flat_adj_chunks(
+                                n_atoms, n_lm, n_used,
+                                [&](std::size_t c) -> const auto& { return chunks[c].adj; },
+                                adj_acc);
+                        });
     } else {
         const double e_param = choose_ewald_eta(structure, eta_override);
         double r_rho_active = 0.0;
@@ -2453,11 +2475,13 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
 
         const std::size_t n_g = g_terms.size();
         const auto nat_u = static_cast<std::size_t>(n_atoms);
-        const std::int64_t n_pbc_chunks =
-            std::min<std::int64_t>(std::max<std::int64_t>(1, grid.n_points / 1024), 32);
-        const std::size_t rec_bytes = static_cast<std::size_t>(n_pbc_chunks) * n_g * (nat_u + 3) *
-                                      sizeof(std::complex<double>);
-        const bool fuse_rec = (n_g > 0 && (on_device || rec_bytes <= 128ULL * 1024ULL * 1024ULL));
+        const std::int64_t n_pbc_chunks = point_chunk_count(grid.n_points);
+        // Fused reciprocal sums: n_g * (n_atoms + 3) per chunk, held per wave (R-E1). Every point
+        // adds to n_g entries strided by n_atoms, so a buffer beyond the caches makes the point
+        // loop memory bound: Si-64 force points (n_g 14443, 15.5 MB per chunk) took about 19 s
+        // fused against 12 s unfused (20 cores). 4 MiB per chunk is the old 128 MiB / 32 chunks.
+        const std::size_t rec_bytes = n_g * (nat_u + 3) * sizeof(std::complex<double>);
+        const bool fuse_rec = (n_g > 0 && (on_device || rec_bytes <= 4ULL * 1024ULL * 1024ULL));
         std::vector<std::complex<double>> w_atom_all;
         std::vector<std::complex<double>> u_beta_all;
         if (fuse_rec) {
@@ -2506,7 +2530,11 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
                 std::vector<std::complex<double>> w_atom; // n_g * n_atoms
                 std::vector<std::complex<double>> u_beta; // n_g * 3
             };
-            std::vector<ChunkPbcReal> rchunks(static_cast<std::size_t>(n_pbc_chunks));
+            const std::int64_t wave =
+                chunk_wave_size(n_pbc_chunks, flat_adj_bytes(n_atoms, n_lm, grid) +
+                                                  nat_u * sizeof(std::array<double, 3>) +
+                                                  (fuse_rec ? rec_bytes : 0));
+            std::vector<ChunkPbcReal> rchunks(static_cast<std::size_t>(wave));
             for (auto& ch : rchunks) {
                 ch.f.assign(nat_u, {0.0, 0.0, 0.0});
                 ch.adj = alloc_flat_adj(n_atoms, n_lm, grid);
@@ -2516,153 +2544,168 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
                 }
             }
 
-            Kokkos::parallel_for(
-                "siesta_kokkos_dvh_pbc_fs",
-                Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(
-                    0, n_pbc_chunks),
-                [&](const std::int64_t cid) {
-                    auto& ch = rchunks[static_cast<std::size_t>(cid)];
-                    const std::int64_t p_beg = (cid * grid.n_points) / n_pbc_chunks;
-                    const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_pbc_chunks;
-                    std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
-                    std::vector<double> dc_buf(static_cast<std::size_t>(3 * n_lm));
-                    std::vector<double> gam_buf(static_cast<std::size_t>(l_hart + 1));
-                    std::vector<double> dhl_over_r(static_cast<std::size_t>(l_hart + 1));
-                    std::vector<std::complex<double>> e0(static_cast<std::size_t>(m_max[0] + 1));
-                    std::vector<std::complex<double>> e1(
-                        static_cast<std::size_t>(2 * m_max[1] + 1));
-                    std::vector<std::complex<double>> e2(
-                        static_cast<std::size_t>(2 * m_max[2] + 1));
+            const auto pbc_fs_chunk = [&](const std::int64_t cid, const std::size_t slot) {
+                auto& ch = rchunks[slot];
+                std::fill(ch.f.begin(), ch.f.end(), std::array<double, 3>{0.0, 0.0, 0.0});
+                ch.raw_stress.fill(0.0);
+                zero_flat_adj(ch.adj);
+                std::fill(ch.w_atom.begin(), ch.w_atom.end(), std::complex<double>(0.0, 0.0));
+                std::fill(ch.u_beta.begin(), ch.u_beta.end(), std::complex<double>(0.0, 0.0));
+                const std::int64_t p_beg = (cid * grid.n_points) / n_pbc_chunks;
+                const std::int64_t p_end = ((cid + 1) * grid.n_points) / n_pbc_chunks;
+                std::vector<double> c_buf(static_cast<std::size_t>(n_lm));
+                std::vector<double> dc_buf(static_cast<std::size_t>(3 * n_lm));
+                std::vector<double> gam_buf(static_cast<std::size_t>(l_hart + 1));
+                std::vector<double> dhl_over_r(static_cast<std::size_t>(l_hart + 1));
+                std::vector<std::complex<double>> e0(static_cast<std::size_t>(m_max[0] + 1));
+                std::vector<std::complex<double>> e1(static_cast<std::size_t>(2 * m_max[1] + 1));
+                std::vector<std::complex<double>> e2(static_cast<std::size_t>(2 * m_max[2] + 1));
 
-                    for (std::int64_t p = p_beg; p < p_end; ++p) {
-                        const auto pu = static_cast<std::size_t>(p);
-                        const auto& pt_raw = grid.coords[pu];
-                        std::array<double, 3> w_frac{0.0, 0.0, 0.0};
-                        const auto pt = wrap_pbc_point(structure, B_cell, pt_raw, &w_frac);
-                        const int ia_owner = grid.atom_of_point[pu];
-                        const auto ia_ownu = static_cast<std::size_t>(ia_owner);
-                        const double ux_p = pt_raw[0] - structure.positions[ia_ownu][0];
-                        const double uy_p = pt_raw[1] - structure.positions[ia_ownu][1];
-                        const double uz_p = pt_raw[2] - structure.positions[ia_ownu][2];
-                        const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
+                for (std::int64_t p = p_beg; p < p_end; ++p) {
+                    const auto pu = static_cast<std::size_t>(p);
+                    const auto& pt_raw = grid.coords[pu];
+                    std::array<double, 3> w_frac{0.0, 0.0, 0.0};
+                    const auto pt = wrap_pbc_point(structure, B_cell, pt_raw, &w_frac);
+                    const int ia_owner = grid.atom_of_point[pu];
+                    const auto ia_ownu = static_cast<std::size_t>(ia_owner);
+                    const double ux_p = pt_raw[0] - structure.positions[ia_ownu][0];
+                    const double uy_p = pt_raw[1] - structure.positions[ia_ownu][1];
+                    const double uz_p = pt_raw[2] - structure.positions[ia_ownu][2];
+                    const double a_p = 0.5 * grid.weights[pu] * delta_rho[pu];
 
-                        double vh_real = 0.0;
-                        for (const auto& ra : real_atom_list) {
-                            const double dx = pt[0] - ra.pos[0];
-                            const double dy = pt[1] - ra.pos[1];
-                            const double dz = pt[2] - ra.pos[2];
-                            const double r2 = dx * dx + dy * dy + dz * dz;
-                            if (r2 > r_cut_real2) {
-                                continue;
-                            }
-                            const int j = ra.j;
-                            const auto ju = static_cast<std::size_t>(j);
-                            const double vx = dx - ux_p;
-                            const double vy = dy - uy_p;
-                            const double vz = dz - uz_p;
-                            const bool is_self =
-                                (j == ia_owner) && ((vx * vx + vy * vy + vz * vz) < 1.0e-24);
-                            const double r = std::sqrt(r2);
-                            const bool active_geom = (!is_self) && (r > 1.0e-12);
+                    double vh_real = 0.0;
+                    for (const auto& ra : real_atom_list) {
+                        const double dx = pt[0] - ra.pos[0];
+                        const double dy = pt[1] - ra.pos[1];
+                        const double dz = pt[2] - ra.pos[2];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 > r_cut_real2) {
+                            continue;
+                        }
+                        const int j = ra.j;
+                        const auto ju = static_cast<std::size_t>(j);
+                        const double vx = dx - ux_p;
+                        const double vy = dy - uy_p;
+                        const double vz = dz - uz_p;
+                        const bool is_self =
+                            (j == ia_owner) && ((vx * vx + vy * vy + vz * vz) < 1.0e-24);
+                        const double r = std::sqrt(r2);
+                        const bool active_geom = (!is_self) && (r > 1.0e-12);
 
-                            core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
-                                                                active_geom ? dc_buf.data()
-                                                                            : nullptr);
-                            if (active_geom) {
-                                eval_gaussian_multipole_gamma_and_deriv(
-                                    l_hart, e_param, r, gam_buf.data(), dhl_over_r.data());
-                            } else {
-                                eval_gaussian_multipole_gamma(l_hart, e_param, r, gam_buf.data());
-                            }
-
-                            double grad_dx = 0.0, grad_dy = 0.0, grad_dz = 0.0;
-                            if (active_geom) {
-                                vh_real += accum_atom_dv_flat<true, true, true>(
-                                    atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                    c_buf.data(), dc_buf.data(), gam_buf.data(), dhl_over_r.data(),
-                                    &ch.adj[ju], grad_dx, grad_dy, grad_dz);
-
-                                const double gx = a_p * grad_dx;
-                                const double gy = a_p * grad_dy;
-                                const double gz = a_p * grad_dz;
-                                ch.f[ia_ownu][0] -= gx;
-                                ch.f[ia_ownu][1] -= gy;
-                                ch.f[ia_ownu][2] -= gz;
-                                ch.f[ju][0] += gx;
-                                ch.f[ju][1] += gy;
-                                ch.f[ju][2] += gz;
-                                const double gvec[3] = {gx, gy, gz};
-                                const double vvec[3] = {vx, vy, vz};
-                                for (int al = 0; al < 3; ++al) {
-                                    for (int be = 0; be < 3; ++be) {
-                                        ch.raw_stress[static_cast<std::size_t>(al + 3 * be)] +=
-                                            (gvec[al] * vvec[be]) / omega;
-                                    }
-                                }
-                            } else {
-                                vh_real += accum_atom_dv_flat<true, false, true>(
-                                    atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
-                                    c_buf.data(), nullptr, gam_buf.data(), nullptr, &ch.adj[ju],
-                                    grad_dx, grad_dy, grad_dz);
-                            }
+                        core::real_solid_harmonics_and_grad(dx, dy, dz, l_hart, c_buf.data(),
+                                                            active_geom ? dc_buf.data() : nullptr);
+                        if (active_geom) {
+                            eval_gaussian_multipole_gamma_and_deriv(
+                                l_hart, e_param, r, gam_buf.data(), dhl_over_r.data());
+                        } else {
+                            eval_gaussian_multipole_gamma(l_hart, e_param, r, gam_buf.data());
                         }
 
-                        fill_phase_tables(w_frac[0], w_frac[1], w_frac[2], m_max, e0, e1, e2);
-                        double vh_rec = 0.0;
-                        if (fuse_rec) {
-                            for (std::size_t gi = 0; gi < n_g; ++gi) {
-                                const auto& gt = g_terms[gi];
-                                const std::complex<double> ep =
-                                    e0[static_cast<std::size_t>(gt.m1)] *
-                                    (e1[static_cast<std::size_t>(gt.m2_off)] *
-                                     e2[static_cast<std::size_t>(gt.m3_off)]);
-                                vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
-                                const std::complex<double> e_p = a_p * ep;
-                                ch.w_atom[gi * nat_u + ia_ownu] += e_p;
-                                ch.u_beta[gi * 3 + 0] += e_p * ux_p;
-                                ch.u_beta[gi * 3 + 1] += e_p * uy_p;
-                                ch.u_beta[gi * 3 + 2] += e_p * uz_p;
+                        double grad_dx = 0.0, grad_dy = 0.0, grad_dz = 0.0;
+                        if (active_geom) {
+                            vh_real += accum_atom_dv_flat<true, true, true>(
+                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                                c_buf.data(), dc_buf.data(), gam_buf.data(), dhl_over_r.data(),
+                                &ch.adj[ju], grad_dx, grad_dy, grad_dz);
+
+                            const double gx = a_p * grad_dx;
+                            const double gy = a_p * grad_dy;
+                            const double gz = a_p * grad_dz;
+                            ch.f[ia_ownu][0] -= gx;
+                            ch.f[ia_ownu][1] -= gy;
+                            ch.f[ia_ownu][2] -= gz;
+                            ch.f[ju][0] += gx;
+                            ch.f[ju][1] += gy;
+                            ch.f[ju][2] += gz;
+                            const double gvec[3] = {gx, gy, gz};
+                            const double vvec[3] = {vx, vy, vz};
+                            for (int al = 0; al < 3; ++al) {
+                                for (int be = 0; be < 3; ++be) {
+                                    ch.raw_stress[static_cast<std::size_t>(al + 3 * be)] +=
+                                        (gvec[al] * vvec[be]) / omega;
+                                }
                             }
                         } else {
-                            for (std::size_t gi = 0; gi < n_g; ++gi) {
-                                const auto& gt = g_terms[gi];
-                                const std::complex<double> ep =
-                                    e0[static_cast<std::size_t>(gt.m1)] *
-                                    (e1[static_cast<std::size_t>(gt.m2_off)] *
-                                     e2[static_cast<std::size_t>(gt.m3_off)]);
-                                vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
-                            }
+                            vh_real += accum_atom_dv_flat<true, false, true>(
+                                atom_splines[ju], res.q_lm[ju], l_hart, r, dx, dy, dz, a_p,
+                                c_buf.data(), nullptr, gam_buf.data(), nullptr, &ch.adj[ju],
+                                grad_dx, grad_dy, grad_dz);
                         }
-                        res.delta_vh_grid[pu] = vh_real + vh_rec + v_bg;
+                    }
+
+                    fill_phase_tables(w_frac[0], w_frac[1], w_frac[2], m_max, e0, e1, e2);
+                    double vh_rec = 0.0;
+                    if (fuse_rec) {
+                        for (std::size_t gi = 0; gi < n_g; ++gi) {
+                            const auto& gt = g_terms[gi];
+                            const std::complex<double> ep =
+                                e0[static_cast<std::size_t>(gt.m1)] *
+                                (e1[static_cast<std::size_t>(gt.m2_off)] *
+                                 e2[static_cast<std::size_t>(gt.m3_off)]);
+                            vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
+                            const std::complex<double> e_p = a_p * ep;
+                            ch.w_atom[gi * nat_u + ia_ownu] += e_p;
+                            ch.u_beta[gi * 3 + 0] += e_p * ux_p;
+                            ch.u_beta[gi * 3 + 1] += e_p * uy_p;
+                            ch.u_beta[gi * 3 + 2] += e_p * uz_p;
+                        }
+                    } else {
+                        for (std::size_t gi = 0; gi < n_g; ++gi) {
+                            const auto& gt = g_terms[gi];
+                            const std::complex<double> ep =
+                                e0[static_cast<std::size_t>(gt.m1)] *
+                                (e1[static_cast<std::size_t>(gt.m2_off)] *
+                                 e2[static_cast<std::size_t>(gt.m3_off)]);
+                            vh_rec += 2.0 * (ep.real() * gt.s_re - ep.imag() * gt.s_im);
+                        }
+                    }
+                    res.delta_vh_grid[pu] = vh_real + vh_rec + v_bg;
+                }
+            };
+            for_chunk_waves(
+                "siesta_kokkos_dvh_pbc_fs", n_pbc_chunks, wave, pbc_fs_chunk,
+                [&](const std::size_t n_used) {
+                    for (std::size_t c = 0; c < n_used; ++c) {
+                        const auto& ch = rchunks[c];
+                        for (int ia = 0; ia < n_atoms; ++ia) {
+                            const auto iu = static_cast<std::size_t>(ia);
+                            out.f_hartree_geom[iu][0] += ch.f[iu][0];
+                            out.f_hartree_geom[iu][1] += ch.f[iu][1];
+                            out.f_hartree_geom[iu][2] += ch.f[iu][2];
+                        }
+                        for (std::size_t k = 0; k < 9; ++k) {
+                            out.raw_stress_hartree_geom[k] += ch.raw_stress[k];
+                        }
+                        for (std::size_t i = 0; i < u_beta_all.size(); ++i) {
+                            u_beta_all[i] += ch.u_beta[i];
+                        }
+                    }
+                    reduce_flat_adj_chunks(
+                        n_atoms, n_lm, n_used,
+                        [&](std::size_t c) -> const auto& { return rchunks[c].adj; }, adj_acc);
+                    if (fuse_rec) {
+                        // Chunks in order per entry, parallel over the G vectors.
+                        Kokkos::parallel_for("siesta_kokkos_reduce_chunk_watom",
+                                             Kokkos::RangePolicy<core::HostExecSpace>(0, n_g),
+                                             [&](const std::size_t gi) {
+                                                 for (std::size_t c = 0; c < n_used; ++c) {
+                                                     const auto* src =
+                                                         rchunks[c].w_atom.data() + gi * nat_u;
+                                                     auto* dst = w_atom_all.data() + gi * nat_u;
+                                                     for (std::size_t a = 0; a < nat_u; ++a) {
+                                                         dst[a] += src[a];
+                                                     }
+                                                 }
+                                             });
+                        Kokkos::fence();
                     }
                 });
-            Kokkos::fence();
-
-            for (const auto& ch : rchunks) {
-                for (int ia = 0; ia < n_atoms; ++ia) {
-                    const auto iu = static_cast<std::size_t>(ia);
-                    out.f_hartree_geom[iu][0] += ch.f[iu][0];
-                    out.f_hartree_geom[iu][1] += ch.f[iu][1];
-                    out.f_hartree_geom[iu][2] += ch.f[iu][2];
-                }
-                reduce_flat_adj(n_atoms, n_lm, ch.adj, adj_acc);
-                for (std::size_t k = 0; k < 9; ++k) {
-                    out.raw_stress_hartree_geom[k] += ch.raw_stress[k];
-                }
-                if (fuse_rec) {
-                    for (std::size_t i = 0; i < w_atom_all.size(); ++i) {
-                        w_atom_all[i] += ch.w_atom[i];
-                    }
-                    for (std::size_t i = 0; i < u_beta_all.size(); ++i) {
-                        u_beta_all[i] += ch.u_beta[i];
-                    }
-                }
-            }
         } // host point loop
 
         // Reciprocal-space Term B forces, strain virials, and q_lm adjoint (half-space x 2)
         if (n_g > 0) {
-            const std::size_t n_gchunks = std::min<std::size_t>(n_g, 64);
+            // At most 256 G chunks (was 64, R-E1); each holds n_atoms * (n_lm + 3) doubles.
+            const std::size_t n_gchunks = std::min<std::size_t>(n_g, 256);
             struct ChunkG {
                 std::vector<std::array<double, 3>> f;
                 std::array<double, 9> raw_stress = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -2852,6 +2895,42 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
     }
 
     res.stage_s[2] = lap();
+    if (free_field_forces) {
+        add_free_field_forces(structure, grid, rho_tot, tau_grad, atomic_zora, out);
+    }
+    return out;
+}
+
+void MultipoleHartreeEngine::add_free_field_forces(const core::Structure& structure,
+                                                   const grid::BeckeGrid& grid,
+                                                   const std::vector<double>& rho_tot,
+                                                   const std::vector<double>& tau_grad,
+                                                   bool atomic_zora,
+                                                   MultipoleHartreeForceData& out) const {
+    const auto t_start = std::chrono::steady_clock::now();
+    const std::size_t n_pts = static_cast<std::size_t>(grid.n_points);
+    const int n_atoms = structure.n_atoms();
+    const auto& res = out.eval;
+    if (rho_tot.size() != n_pts || res.delta_vh_grid.size() != n_pts ||
+        out.phi_adj_grid.size() != n_pts || res.v_zora_grid.size() != n_pts) {
+        throw std::invalid_argument(
+            "add_free_field_forces needs rho_tot and an evaluate_with_forces result on grid.");
+    }
+    if (!tau_grad.empty() && tau_grad.size() != n_pts) {
+        throw std::invalid_argument("tau_grad size must be empty or grid.n_points.");
+    }
+    const double omega = structure.volume();
+    const auto B_cell =
+        structure.is_periodic() ? structure.reciprocal_cell() : std::array<double, 9>{};
+    const std::vector<FreeShiftAtom> free_atom_list = free_atom_images(structure, species_);
+    const std::int64_t n_chunks = point_chunk_count(grid.n_points);
+    std::vector<double> delta_rho(n_pts, 0.0);
+    for (std::size_t p = 0; p < n_pts; ++p) {
+        delta_rho[p] = rho_tot[p] - res.rho_free_grid[p];
+    }
+    out.f_free_fields.assign(static_cast<std::size_t>(n_atoms), {0.0, 0.0, 0.0});
+    out.raw_stress_free_fields.fill(0.0);
+
     // 6. Rigid-grid V_free and rho_free motion forces and virials
     const double two_c2 = 2.0 * core::kSpeedOfLightAu * core::kSpeedOfLightAu;
     const double c2 = core::kSpeedOfLightAu * core::kSpeedOfLightAu;
@@ -2971,8 +3050,8 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
         }
     }
 
-    out.free_field_s = lap();
-    return out;
+    out.free_field_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
 }
 
 } // namespace siesta_kokkos::hartree
