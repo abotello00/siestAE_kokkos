@@ -587,3 +587,41 @@ TEST_CASE("Full-SCF forces and stress match SCF free-energy FD", "[observables][
         REQUIRE(std::abs(base.observables.stress[0 + 3 * 1] - ds_shear_scf / omega) <= 2.0e-5);
     }
 }
+
+TEST_CASE("Full-SCF forces of a heavy scalar-ZORA dimer match SCF free-energy FD (R-P3)",
+          "[observables][scf_fd][zora]") {
+    // The exact on-site ZORA integrals (D-022) replace grid values whose only geometry dependence
+    // is the quadrature error; their missing derivative is below 2e-7 Ha/Bohr here (Au2 FD minus
+    // analytic: 1.9e-6 with ZORA, 1.7e-6 non-relativistic; fcc Au pressure 1.9e-7 vs 2.1e-7
+    // Ha/Bohr^3).
+    const scf::SCFDriver driver;
+    core::Structure st0;
+    st0.pbc = {false, false, false};
+    st0.cell = {24.0, 0.0, 0.0, 0.0, 24.0, 0.0, 0.0, 0.0, 24.0};
+    st0.positions = {{0.3, 0.2, 0.0}, {0.3, 0.2, 4.7}};
+    st0.species_indices = {0, 0};
+    st0.atomic_numbers = {79, 79};
+    st0.species_labels = {"Au"};
+    core::SCFConfig cfg;
+    cfg.xc_functional = core::XCFunctional::GgaPbe;
+    cfg.relativistic_mode = core::RelativisticMode::AtomicZora;
+    cfg.grid_tier = core::GridTier::Light;
+    cfg.electronic_temperature_k = 300.0;
+    cfg.enable_symmetry = false;
+    cfg.dm_tol = 1.0e-8;
+    cfg.h_tol = 1.0e-8;
+    scf::SCFRunOptions opts;
+    opts.basis_options.tier = species::BasisTier::SZ;
+    const scf::SCFRunResult base = driver.run(st0, cfg, opts);
+    REQUIRE(base.state.outcome == core::SCFOutcome::Converged);
+    scf::SCFRunOptions fd_opts = opts;
+    fd_opts.compute_forces_stress = false;
+    const double h = 5.0e-3;
+    auto energy = [&](double dz) {
+        return driver.run(displace_atom(st0, 1, 2, dz), cfg, fd_opts)
+            .observables.final_post_scf_free_e;
+    };
+    const double fd = -(energy(h) - energy(-h)) / (2.0 * h);
+    REQUIRE(std::abs(base.observables.forces[1][2]) > 1.0e-2);
+    REQUIRE(std::abs(base.observables.forces[1][2] - fd) <= 1.0e-5);
+}
