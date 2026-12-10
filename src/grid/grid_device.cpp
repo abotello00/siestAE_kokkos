@@ -44,6 +44,11 @@ using ScratchD = Kokkos::View<double*, Exec::scratch_memory_space, HostUnmanaged
 
 constexpr int kTile = 32;
 constexpr int kTile2 = kTile * kTile;
+/// Leading dimension of the VmatFunctor operand tiles (R-E3): one double of padding per row,
+/// so the lanes of a warp reading column q of rows j = 0..31 hit 32 different shared-memory
+/// banks instead of one (stride 32 doubles = 256 bytes put every row in the same bank).
+constexpr int kLd = kTile + 1;
+constexpr int kTileLd = kTile * kLd;
 
 template <class T> Kokkos::View<T*, Mem> upload(const std::vector<T>& h, const char* label) {
     Kokkos::View<T*, Mem> d(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(label)),
@@ -279,10 +284,10 @@ struct VmatFunctor {
         const double* ph = phi.data() + phi_off(b);
         const double* gr = grad.data() + 3 * phi_off(b);
         const std::int64_t plane = static_cast<std::int64_t>(na) * np;
-        ScratchD pa(m.team_scratch(0), kTile2);
-        ScratchD ya(m.team_scratch(0), kTile2);
-        ScratchD pc(m.team_scratch(0), kTile2);
-        ScratchD yc(m.team_scratch(0), kTile2);
+        ScratchD pa(m.team_scratch(0), kTileLd);
+        ScratchD ya(m.team_scratch(0), kTileLd);
+        ScratchD pc(m.team_scratch(0), kTileLd);
+        ScratchD yc(m.team_scratch(0), kTileLd);
         ScratchD st(m.team_scratch(0), kTile2);
         const int n_blk = (na + kTile - 1) / kTile;
 
@@ -313,10 +318,11 @@ struct VmatFunctor {
                                     gc = y_val(ph, gr, plane, cp, gp, s);
                                 }
                             }
-                            pa(idx) = fa;
-                            ya(idx) = ga;
-                            pc(idx) = fc;
-                            yc(idx) = gc;
+                            const int t = i * kLd + q;
+                            pa(t) = fa;
+                            ya(t) = ga;
+                            pc(t) = fc;
+                            yc(t) = gc;
                         });
                         m.team_barrier();
                         Kokkos::parallel_for(Kokkos::TeamThreadRange(m, kTile2), [&](int idx) {
@@ -324,8 +330,8 @@ struct VmatFunctor {
                             const int j = idx % kTile;
                             double acc = 0.0;
                             for (int q = 0; q < kTile; ++q) {
-                                acc += pa(i * kTile + q) * yc(j * kTile + q) +
-                                       pc(j * kTile + q) * ya(i * kTile + q);
+                                acc += pa(i * kLd + q) * yc(j * kLd + q) +
+                                       pc(j * kLd + q) * ya(i * kLd + q);
                             }
                             st(idx) += acc;
                         });
@@ -514,7 +520,8 @@ std::vector<double> assemble_potential_matrix_device(const DeviceGridCache& dc,
                   dc.n_points, dc.nnz,     n_pot,      has_grad};
     const int ts = team_size_for(dc.max_batch);
     Kokkos::TeamPolicy<Exec> policy(static_cast<int>(dc.n_batches), ts);
-    policy.set_scratch_size(0, Kokkos::PerTeam(5 * ScratchD::shmem_size(kTile2)));
+    policy.set_scratch_size(
+        0, Kokkos::PerTeam(4 * ScratchD::shmem_size(kTileLd) + ScratchD::shmem_size(kTile2)));
     Kokkos::parallel_for("siesta_kokkos_vmat_device", policy, f);
     Kokkos::fence();
     std::vector<double> out;
