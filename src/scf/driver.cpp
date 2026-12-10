@@ -793,8 +793,13 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         t0 = Clock::now();
         if (eff_cfg.mixing_mode == core::MixingMode::Hamiltonian) {
             h_in = mixer.step(h_in, ks_out.h_sparse, ctrl.w_cur, &sol.dm_sparse, last_scf_free_e);
-        } else {
+        } else if (iter > 0) {
             dm_in = mixer.step(dm_in, sol.dm_sparse, ctrl.w_cur);
+        } else {
+            // Iteration 0 has no density-matrix input (dm_in is its own output): a zero residual
+            // in the history would make the Pulay matrix singular (OPEN_ISSUES A6). Its output is
+            // the next input.
+            dm_in = sol.dm_sparse;
         }
         prof.scf_mixer_s += elapsed_s(t0);
         dm_prev = sol.dm_sparse;

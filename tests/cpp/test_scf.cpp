@@ -279,6 +279,10 @@ TEST_CASE("Empty spin channel switches to density-matrix mixing; d/f-block energ
     REQUIRE(res_dm.state.outcome == SCFOutcome::Converged);
     REQUIRE(std::abs(res_dm.observables.final_post_scf_free_e -
                      res_auto.observables.final_post_scf_free_e) <= 1.0e-8);
+    // A6: iteration 0 is not pushed into the Pulay history with a zero residual (14 iterations
+    // before the fix, 10 after).
+    INFO("density-matrix iterations " << res_dm.state.iteration);
+    REQUIRE(res_dm.state.iteration <= 12);
 
     // A closed-shell-in-both-channels atom keeps Hamiltonian mixing.
     Structure o_atom = h_atom;
