@@ -607,7 +607,9 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
             rho_seed[n_pts + p] = 0.5 * rf;
         } else {
             const auto ia = static_cast<std::size_t>(grid.atom_of_point[p]);
-            double pol = 0.05;
+            // A folded spinor mesh means a grey group (time reversal is a symmetry): the density
+            // stays paramagnetic, so no spin seed (OPEN_ISSUES P1).
+            double pol = (is_nc && kgrid.time_reversal_folded) ? 0.0 : 0.05;
             if (!structure.initial_moments.empty()) {
                 const auto& m = structure.initial_moments[ia];
                 const double z = static_cast<double>(structure.atomic_numbers[ia]);

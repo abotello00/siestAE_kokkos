@@ -687,6 +687,7 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
     pattern_ = pattern;
     build_shift_table(pattern_, edge_shift_, shifts_);
     s_sparse_ = s_sparse;
+    tr_folded_ = kgrid.time_reversal_folded;
     const core::ScopedBlasThreads blas_threads(lapack_threads_for(basis_.n_orb));
     prepared_.resize(kgrid.k_frac.size());
 
@@ -1395,6 +1396,15 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                 res.total_electrons += wk * static_cast<double>(n_cd);
             }
             const auto ph_k = bloch_phases(pk.k_frac, shifts_);
+            // With k and -k folded (time reversal), the weight wk also covers -k, whose density is
+            // the Kramers partner J G(k)^* J^T (J = i sigma_y): uu <- dd^*, dd <- uu^*,
+            // ud <- -du^*, with the Bloch phase of -k (OPEN_ISSUES P1). Then
+            // D(T) = (ph G + conj(ph G_partner)) / 2 per block.
+            const bool tr_pair = tr_folded_;
+            auto fold = [tr_pair](std::complex<double> own,
+                                  std::complex<double> partner) -> std::complex<double> {
+                return tr_pair ? 0.5 * (own + std::conj(partner)) : own;
+            };
             for (int mu = 0; mu < n; ++mu) {
                 const auto muu = static_cast<std::size_t>(mu);
                 for (std::int64_t e = pattern_.row_ptr[muu]; e < pattern_.row_ptr[muu + 1]; ++e) {
@@ -1403,11 +1413,12 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     const std::size_t i_uu = muu + nu_i * dimu;
                     const std::size_t i_dd = (nu + muu) + (nu + nu_i) * dimu;
                     const std::size_t i_ud = muu + (nu + nu_i) * dimu;
+                    const std::size_t i_du = (nu + muu) + nu_i * dimu;
                     const std::complex<double> ph =
                         std::conj(ph_k[static_cast<std::size_t>(edge_shift_[eu])]);
-                    const auto duu_r = ph * g_d[i_uu];
-                    const auto ddd_r = ph * g_d[i_dd];
-                    const auto dud_r = ph * g_d[i_ud];
+                    const auto duu_r = fold(ph * g_d[i_uu], ph * g_d[i_dd]);
+                    const auto ddd_r = fold(ph * g_d[i_dd], ph * g_d[i_uu]);
+                    const auto dud_r = fold(ph * g_d[i_ud], -(ph * g_d[i_du]));
                     res.dm_sparse[0 * nnz_u + eu] += duu_r.real();
                     res.dm_sparse[1 * nnz_u + eu] += ddd_r.real();
                     res.dm_sparse[2 * nnz_u + eu] += dud_r.real();
@@ -1415,9 +1426,9 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     res.dm_sparse[4 * nnz_u + eu] += duu_r.imag();
                     res.dm_sparse[5 * nnz_u + eu] += ddd_r.imag();
 
-                    const auto euu_r = ph * g_e[i_uu];
-                    const auto edd_r = ph * g_e[i_dd];
-                    const auto eud_r = ph * g_e[i_ud];
+                    const auto euu_r = fold(ph * g_e[i_uu], ph * g_e[i_dd]);
+                    const auto edd_r = fold(ph * g_e[i_dd], ph * g_e[i_uu]);
+                    const auto eud_r = fold(ph * g_e[i_ud], -(ph * g_e[i_du]));
                     res.edm_sparse[0 * nnz_u + eu] += euu_r.real();
                     res.edm_sparse[1 * nnz_u + eu] += edd_r.real();
                     res.edm_sparse[2 * nnz_u + eu] += eud_r.real();

@@ -668,3 +668,87 @@ TEST_CASE("ZORA-SOC basis with j = 1/2 radial functions reproduces the Pb 6p and
     REQUIRE(std::abs(d_split - d_ref) <= 0.05 * d_ref);
     REQUIRE(std::abs(p_split - p_ref) <= 0.05 * p_ref);
 }
+
+TEST_CASE("Spinor density matrix of k/-k folded meshes adds the Kramers partner (P1)",
+          "[phase3][zora_soc][kpoints]") {
+    // Zincblende GaAs (no inversion centre) with ZORA-SOC on a full 3x3x3 Gamma-centred mesh:
+    // the Hamiltonian of a paramagnetic density is time-reversal invariant, so folding k and -k
+    // must leave the density matrix unchanged once the partner J G(k)^* J^T is added.
+    const double a = 10.68;
+    core::Structure st;
+    st.cell = {0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0};
+    st.pbc = {true, true, true};
+    st.positions = {{0.0, 0.0, 0.0}, {0.25 * a, 0.25 * a, 0.25 * a}};
+    st.species_indices = {0, 1};
+    st.atomic_numbers = {31, 33};
+    st.species_labels = {"Ga", "As"};
+    st.initial_moments = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}}; // paramagnetic start
+
+    core::SCFConfig cfg;
+    cfg.nspin = 8;
+    cfg.xc_functional = core::XCFunctional::GgaPbe;
+    cfg.relativistic_mode = core::RelativisticMode::ZoraSoc;
+    cfg.grid_tier = core::GridTier::Light;
+    cfg.l_hartree = 4;
+    cfg.enable_symmetry = false;
+    cfg.max_scf_iter = 1;
+    scf::SCFRunOptions opts;
+    opts.basis_options.tier = species::BasisTier::SZ;
+    opts.compute_forces_stress = false;
+    opts.kmesh = {3, 3, 3};
+    opts.gamma_centered_k = true;
+    scf::SCFDriver driver;
+    const auto res = driver.run(st, cfg, opts);
+    // Without symmetry, spinor runs no longer fold k and -k.
+    REQUIRE(res.kgrid.k_frac.size() == 27);
+    REQUIRE_FALSE(res.kgrid.time_reversal_folded);
+
+    // Fold the full mesh by hand: one representative of each {k, -k} pair, weights summed.
+    scf::KPointGrid folded;
+    std::vector<bool> used(res.kgrid.k_frac.size(), false);
+    for (std::size_t i = 0; i < res.kgrid.k_frac.size(); ++i) {
+        if (used[i]) {
+            continue;
+        }
+        used[i] = true;
+        double w = res.kgrid.weights[i];
+        for (std::size_t j = i + 1; j < res.kgrid.k_frac.size(); ++j) {
+            bool minus = true;
+            for (int ax = 0; ax < 3; ++ax) {
+                const double s = res.kgrid.k_frac[i][static_cast<std::size_t>(ax)] +
+                                 res.kgrid.k_frac[j][static_cast<std::size_t>(ax)];
+                minus = minus && std::abs(s - std::round(s)) < 1.0e-9;
+            }
+            if (!used[j] && minus) {
+                used[j] = true;
+                w += res.kgrid.weights[j];
+            }
+        }
+        folded.k_frac.push_back(res.kgrid.k_frac[i]);
+        folded.weights.push_back(w);
+    }
+    REQUIRE(folded.k_frac.size() == 14);
+
+    const double n_el = 64.0;
+    auto solve_with = [&](const scf::KPointGrid& kg) {
+        scf::LapackEigenSolver solver;
+        solver.prepare(st, res.basis, res.pattern, res.s_sparse, kg);
+        return solver.solve(res.h_out, 8, n_el, 300.0);
+    };
+    const auto full = solve_with(res.kgrid);
+    folded.time_reversal_folded = true;
+    const auto with_partner = solve_with(folded);
+    folded.time_reversal_folded = false;
+    const auto without_partner = solve_with(folded);
+
+    double d_partner = 0.0;
+    double d_plain = 0.0;
+    for (std::size_t i = 0; i < full.dm_sparse.size(); ++i) {
+        d_partner = std::max(d_partner, std::abs(with_partner.dm_sparse[i] - full.dm_sparse[i]));
+        d_plain = std::max(d_plain, std::abs(without_partner.dm_sparse[i] - full.dm_sparse[i]));
+    }
+    INFO("max |dD| with partner " << d_partner << ", without " << d_plain);
+    REQUIRE(d_partner <= 1.0e-10);
+    REQUIRE(d_plain > 1.0e-6);
+    REQUIRE(std::abs(with_partner.band_energy_ha - full.band_energy_ha) <= 1.0e-10);
+}

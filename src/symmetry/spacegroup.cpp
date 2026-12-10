@@ -294,7 +294,10 @@ SpaceGroupData make_trivial_p1(const core::Structure& structure, const core::SCF
     sg.msg_type = (config.nspin >= 2) ? 2 : 1;
     sg.spacegroup_number = 1;
     sg.is_magnetic = false;
-    sg.has_time_reversal_k = true;
+    // k <-> -k folding is exact for collinear spin (H_s(-k) = H_s(k)^*). For spinors it assumes
+    // time reversal is a symmetry of the state, which a run without symmetry must not impose
+    // (OPEN_ISSUES P1).
+    sg.has_time_reversal_k = (config.nspin <= 2);
     sg.n_atoms = n_at;
     sg.n_irred_atoms = n_at;
 
@@ -432,7 +435,9 @@ SpaceGroupData extract_space_group(const core::Structure& structure, const core:
     bool has_tr_k = true;
 
     if (has_nonzero_mom) {
-        has_tr_k = false;
+        // Collinear spin keeps k <-> -k (H_s(-k) = H_s(k)^*, the density matrix takes the real
+        // part); spinor moments break time reversal unless a primed operation restores it.
+        has_tr_k = (config.nspin == 2);
         std::vector<double> tensors;
         int tensor_rank = 0;
         int is_axial = 0;
@@ -841,6 +846,7 @@ scf::KPointGrid build_ibz_kpoint_mesh(const core::Structure& structure, const Sp
                 out.k_frac.push_back(kf);
                 out.weights.push_back(static_cast<double>(rep_counts[rep]) * inv_ntot);
             }
+            out.time_reversal_folded = sg.has_time_reversal_k;
             return out;
         }
     }
@@ -911,6 +917,7 @@ scf::KPointGrid build_ibz_kpoint_mesh(const core::Structure& structure, const Sp
         out.k_frac.push_back({wrap_k(ki[0]), wrap_k(ki[1]), wrap_k(ki[2])});
         out.weights.push_back(w_sum);
     }
+    out.time_reversal_folded = sg.has_time_reversal_k;
     return out;
 }
 

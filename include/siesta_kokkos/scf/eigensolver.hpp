@@ -65,6 +65,9 @@ struct KPointGrid {
     std::vector<std::array<double, 3>> k_frac;
     /// Normalized Brillouin-zone integration weights summing to 1.0.
     std::vector<double> weights;
+    /// The weights include the time-reversal partners -k (k and -k folded into one point). The
+    /// non-collinear density matrix then adds the Kramers partner of every k (OPEN_ISSUES P1).
+    bool time_reversal_folded = false;
 };
 
 /**
@@ -317,6 +320,8 @@ private:
     std::vector<std::array<int, 3>> shifts_;
     std::vector<double> s_sparse_;
     std::vector<PreparedKOverlap> prepared_;
+    /// \c KPointGrid::time_reversal_folded of the prepared grid.
+    bool tr_folded_ = false;
     /// Frozen core: valence and frozen core orbital indices (both empty without frozen core).
     std::vector<int> val_idx_;
     std::vector<int> core_idx_;
