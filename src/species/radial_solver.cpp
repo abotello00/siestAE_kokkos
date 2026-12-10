@@ -33,7 +33,9 @@ struct ElementConfig {
 };
 
 // Standard neutral ground-state electron configurations (Aufbau + Hund's rule for Z=1..86).
-// Core vs valence partition follows chemical noble-gas + d/f valence conventions.
+// Core vs valence partition follows chemical noble-gas + d/f valence conventions: shells below
+// n_max - 1 and the (n_max - 1) s/p shells are core (n_max from the period), except the
+// lanthanide 4f; the period's ns shell is always listed, empty for Pd.
 ElementConfig default_element_config(int z) {
     if (z < 1 || z > 86) {
         throw std::invalid_argument("Atomic number Z must be in [1, 86].");
@@ -99,26 +101,31 @@ ElementConfig default_element_config(int z) {
         set_pair(11, 1, 13, 10);
     }
 
-    int max_n = 1;
-    for (int i = 0; i < 19; ++i) {
-        if (occs[static_cast<std::size_t>(i)] > 0) {
-            max_n = std::max(max_n, kOrder[i].n);
-        }
-    }
+    // Outermost n from the period, not from the occupied shells (OPEN_ISSUES P5): Pd ([Kr] 4d10)
+    // keeps an empty 5s valence shell, so it gets 4s/4p semicore, a 5s basis and 5p polarization.
+    const int max_n = (z <= 2)    ? 1
+                      : (z <= 10) ? 2
+                      : (z <= 18) ? 3
+                      : (z <= 36) ? 4
+                      : (z <= 54) ? 5
+                                  : 6;
 
     ElementConfig cfg;
     cfg.symbol = kSymbols[z];
     for (int i = 0; i < 19; ++i) {
         const int occ = occs[static_cast<std::size_t>(i)];
-        if (occ <= 0) {
-            continue;
-        }
         const int n = kOrder[i].n;
         const int l = kOrder[i].l;
+        if (occ <= 0 && !(n == max_n && l == 0)) {
+            continue;
+        }
         const int half = 2 * l + 1;
         const int up = std::min(occ, half);
         const int dn = occ - up;
-        const bool is_core = (n < max_n - 1) || (n == max_n - 1 && l <= 1 && z > 4);
+        // Lanthanide 4f (Ce-Lu) is valence: open (or, for Lu, just closed) and as shallow as 5d.
+        const bool lanthanide_4f = (z >= 58 && z <= 71 && n == 4 && l == 3);
+        const bool is_core =
+            !lanthanide_4f && ((n < max_n - 1) || (n == max_n - 1 && l <= 1 && z > 4));
         cfg.shells.push_back({n, l, static_cast<double>(occ), static_cast<double>(up),
                               static_cast<double>(dn), is_core});
     }

@@ -22,13 +22,13 @@ Choosing the basis
 * **Size.** DZP is the production default; check important results with TZP. Bond lengths of first-row
   molecules are the most basis-sensitive quantities (tutorial 5).
 * **Energy shift** (``PAO.EnergyShift``, ``energy_shift_ev``). The default depends on the element class:
-  0.02 eV for main-group elements, 0.136 eV (5 mHa) for 3d, 4d and 5d transition metals, and 0.05 eV for
-  lanthanides and actinides (untested). These values gave the best all-electron equations of state for 15
-  elemental crystals (:doc:`accuracy`), but results do not change monotonically with the shift and no single
-  value is right for every element (Al, Li and Au stay at least 1.3 % off in volume; use the
-  ``tier`` bases below for reference work). An explicit value applies to
-  all species. **Check the energy shift for every new element** by converging the pressure or the lattice
-  constant (tutorials 6 and 8).
+  0.02 eV for main-group elements, 0.136 eV (5 mHa) for 3d, 4d and 5d transition metals, and 0.05 eV for the
+  lanthanides (untested; their 4f shell is valence). Elements go up to Rn (Z = 86): no actinides. These
+  values gave the best all-electron equations of state for 15 elemental crystals (:doc:`accuracy`), but
+  results do not change monotonically with the shift and no single value is right for every element (Al, Li
+  and Au stay at least 1.3 % off in volume; use the ``tier`` bases below for reference work). An explicit
+  value applies to all species. **Check the energy shift for every new element** by converging the pressure
+  or the lattice constant (tutorials 6 and 8).
 * **Split norm** (``PAO.SplitNorm``, ``split_norm``): 0.15 as in SIESTA.
 * **Optimisation**: ``Calculation.optimize_basis`` minimises the basis enthalpy :math:`E + P V_{\text{orb}}`
   over the cut-off radii (Junquera et al. 2001). Reuse the result with

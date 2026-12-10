@@ -74,7 +74,7 @@ struct BasisGenOptions {
     /// 39-48, 72-80; default 5 mHa = 0.136 eV; D-021: best ACWF equations of state for Fe, Cu, Mo,
     /// Ag; D-023: also for W and Pt once the on-site integrals were exact).
     double energy_shift_tm_ha = 0.005;
-    /// Confinement energy shift in Hartree for lanthanides and actinides (\f$Z\f$ = 57-71, 89-103;
+    /// Confinement energy shift in Hartree for lanthanides (\f$Z\f$ = 57-71; species stop at Z = 86;
     /// default 0.05 eV = 1.84e-3 Ha, untested; the 5d metals used it until D-023).
     double energy_shift_heavy_ha = 0.05 / 27.211386245988;
     /// Split-valence norm fraction for 2Z (default 0.15).

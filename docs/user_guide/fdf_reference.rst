@@ -94,7 +94,7 @@ Basis and accuracy
        convergeable confined-spectrum bases ``tier1`` .. ``tier4`` or ``s3p3d2f1`` (no FDF keyword for their
        radius; use ``basis_radius_ang`` in Python) (:doc:`basis_and_relativity`)
    * - ``PAO.EnergyShift``
-     - ``0.02 eV`` main group; ``5 mHa`` 3d/4d/5d metals; ``0.05 eV`` lanthanides, actinides
+     - ``0.02 eV`` main group; ``5 mHa`` 3d/4d/5d metals; ``0.05 eV`` lanthanides
      - Confinement; smaller is longer orbitals. A given value applies to all species
        (:doc:`basis_and_relativity`)
    * - ``PAO.SplitNorm``

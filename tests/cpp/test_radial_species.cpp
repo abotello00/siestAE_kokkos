@@ -7,9 +7,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <string>
+#include <vector>
 
 using namespace siesta_kokkos::core;
 using namespace siesta_kokkos::species;
@@ -219,4 +222,44 @@ TEST_CASE("j-resolved free-atom ZORA spin-orbit splittings match NIST fully rela
         }
         REQUIRE(n_checked >= 3);
     }
+}
+
+TEST_CASE("Core/valence partition: Pd keeps an empty 5s and gets 5p polarization; Ce-Lu 4f is "
+          "valence (P5)",
+          "[species][basis]") {
+    auto valence = [](int z) {
+        std::vector<std::array<double, 3>> v; // (n, l, occ)
+        for (const auto& sh : element_shell_configuration(z)) {
+            if (!sh.is_core) {
+                v.push_back({static_cast<double>(sh.n), static_cast<double>(sh.l), sh.occ});
+            }
+        }
+        return v;
+    };
+    const auto pd = valence(46);
+    REQUIRE(pd.size() == 2);
+    REQUIRE(pd[0] == std::array<double, 3>{5.0, 0.0, 0.0});
+    REQUIRE(pd[1] == std::array<double, 3>{4.0, 2.0, 10.0});
+    for (int z = 58; z <= 71; ++z) {
+        INFO("Z = " << z);
+        const auto v = valence(z);
+        REQUIRE(std::any_of(v.begin(), v.end(),
+                            [](const auto& s) { return s[0] == 4.0 && s[1] == 3.0; }));
+    }
+    const auto hf = valence(72);
+    REQUIRE(std::none_of(hf.begin(), hf.end(), [](const auto& s) { return s[1] == 3.0; }));
+
+    BasisGenOptions opts;
+    opts.tier = BasisTier::DZP;
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    const SpeciesData sp = AllElectronSpeciesGenerator(opts).generate_species("Pd", 46, cfg);
+    int n_5s = 0;
+    int n_pol_p = 0;
+    for (const auto& t : sp.valence_orbitals) {
+        n_5s += (t.n_quantum == 5 && t.l == 0) ? 1 : 0;
+        n_pol_p += (t.l == 1 && t.is_polarization) ? 1 : 0;
+    }
+    REQUIRE(n_5s == 2);    // 5s DZ
+    REQUIRE(n_pol_p == 1); // 5p polarization
 }

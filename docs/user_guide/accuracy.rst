@@ -494,7 +494,7 @@ The confinement energy shift was scanned for every crystal (:math:`\epsilon`, DZ
 The result is not a smooth function of the shift (Na: 0.20, 1.58, 1.43; Cu: 0.18, 1.18, 0.22): the
 equation of state of a DZP basis responds to small changes of the orbital radii, a sign that the basis is not
 converged. The defaults are the per-class choice with the most crystals at :math:`\epsilon \le 0.35`:
-**0.02 eV for main-group elements and 0.136 eV (5 mHa) for 3d, 4d and 5d metals** (lanthanides and actinides,
+**0.02 eV for main-group elements and 0.136 eV (5 mHa) for 3d, 4d and 5d metals** (lanthanides,
 untested, keep 0.05 eV). They are a fit to these 15 crystals, not a convergence parameter: other elements
 and other structures can do better with another value.
 

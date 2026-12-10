@@ -132,7 +132,7 @@ class Settings:
             in ``optimal_radii_ang``). Species not listed use the energy shift [None].
         energy_shift_ev: Confinement energy shift in eV for all species [engine default per element
             class: 0.02 eV for main-group elements, 0.136 eV (5 mHa) for 3d/4d/5d transition metals,
-            0.05 eV for lanthanides and actinides].
+            0.05 eV for lanthanides].
         split_norm: Split-norm of the second zeta [0.15].
         semicore_zeta: Radial functions per semicore shell (s and p of principal number n_max - 1, e.g. Ag 4s4p):
             1 is the core function alone; 2 or 3 add split-norm zetas so the semicore can relax [1].
