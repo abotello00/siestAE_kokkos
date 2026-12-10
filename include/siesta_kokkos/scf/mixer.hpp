@@ -97,7 +97,8 @@ struct DeterministicSvdResult {
  * preconditioning.
  *
  * @par Algorithm
- * Stores up to \c max_hist recent pairs `(x_in, x_out - x_in)` (plus `(d_out, energy)` for ADIIS)
+ * Stores up to \c max_hist recent pairs `(x_in, x_out - x_in)` (plus `(d_out, x_out, energy)` for
+ * ADIIS)
  * and computes optimal extrapolated next iterate \f$x_{n+1}\f$.
  *
  * @par Invariants
@@ -205,6 +206,8 @@ private:
     std::vector<std::vector<double>> hist_x_;
     std::vector<std::vector<double>> hist_f_;
     std::vector<std::vector<double>> hist_d_;
+    /// Output Hamiltonians H[D_out] (ADIIS Fock matrices), with \c hist_d_.
+    std::vector<std::vector<double>> hist_fock_;
     std::vector<double> hist_e_;
 };
 

@@ -95,37 +95,45 @@ std::vector<double> project_simplex(const std::vector<double>& v) {
     return out;
 }
 
+/// Hu-Yang ADIIS weights (J. Chem. Phys. 132, 054109 (2010)): minimise over the simplex
+/// E(D_n) + 2 sum_i c_i <D_i - D_n | F_n> + sum_ij c_i c_j <D_i - D_n | F_j - F_n>, with D_i the
+/// output density matrices, F_i = H[D_i] the Fock (output Hamiltonian) matrices and <A|B> = Tr(A B)
+/// in the sparse spin layout: for spinors (6 channels) the off-diagonal ud channels 2, 3 count
+/// twice, as in the driver's energy traces (OPEN_ISSUES R-A6; before, the residuals H_out - H_in
+/// stood in for F and the spinor weights were missing).
 std::vector<double> solve_adiis_weights(const std::vector<std::vector<double>>& hist_d,
-                                        const std::vector<std::vector<double>>& hist_f,
-                                        const std::vector<double>& hist_e, int nspin, int n_edges) {
+                                        const std::vector<std::vector<double>>& hist_fock,
+                                        const std::vector<double>& hist_e, int n_ch, int n_edges) {
     const int m = static_cast<int>(hist_d.size());
-    const int n_tot = nspin * n_edges;
     const auto mu = static_cast<std::size_t>(m);
     const std::size_t last = mu - 1;
     const auto& dn = hist_d[last];
-    const auto& fn = hist_f[last];
+    const auto& fn = hist_fock[last];
+    const auto ne = static_cast<std::size_t>(n_edges);
+    auto trace = [&](auto&& term) {
+        double t = 0.0;
+        for (int c = 0; c < n_ch; ++c) {
+            const double wc = (n_ch == 6 && (c == 2 || c == 3)) ? 2.0 : 1.0;
+            const std::size_t off = static_cast<std::size_t>(c) * ne;
+            double tc = 0.0;
+            for (std::size_t k = off; k < off + ne; ++k) {
+                tc += term(k);
+            }
+            t += wc * tc;
+        }
+        return t;
+    };
 
     std::vector<double> b(mu, 0.0);
     std::vector<double> a_sym(mu * mu, 0.0);
     for (std::size_t i = 0; i < mu; ++i) {
-        double dot_b = 0.0;
-        for (int k = 0; k < n_tot; ++k) {
-            const auto ku = static_cast<std::size_t>(k);
-            dot_b += (hist_d[i][ku] - dn[ku]) * fn[ku];
-        }
-        b[i] = dot_b;
+        b[i] = trace([&](std::size_t k) { return (hist_d[i][k] - dn[k]) * fn[k]; });
         for (std::size_t j = 0; j <= i; ++j) {
-            double dot_a = 0.0;
-            for (int k = 0; k < n_tot; ++k) {
-                const auto ku = static_cast<std::size_t>(k);
-                dot_a += (hist_d[i][ku] - dn[ku]) * (hist_f[j][ku] - fn[ku]);
-            }
-            // Symmetrized: the transposed term (hist_d[j] - dn) . (hist_f[i] - fn).
-            double dot_a2 = 0.0;
-            for (int k = 0; k < n_tot; ++k) {
-                const auto ku = static_cast<std::size_t>(k);
-                dot_a2 += (hist_d[j][ku] - dn[ku]) * (hist_f[i][ku] - fn[ku]);
-            }
+            const double dot_a = trace(
+                [&](std::size_t k) { return (hist_d[i][k] - dn[k]) * (hist_fock[j][k] - fn[k]); });
+            // Symmetrized: the transposed term <D_j - D_n | F_i - F_n>.
+            const double dot_a2 = trace(
+                [&](std::size_t k) { return (hist_d[j][k] - dn[k]) * (hist_fock[i][k] - fn[k]); });
             const double sym = 0.5 * (dot_a + dot_a2);
             a_sym[i * mu + j] = sym;
             a_sym[j * mu + i] = sym;
@@ -280,6 +288,7 @@ void KrylovSCFMixer::reset() {
     hist_x_.clear();
     hist_f_.clear();
     hist_d_.clear();
+    hist_fock_.clear();
     hist_e_.clear();
 }
 
@@ -290,6 +299,9 @@ void KrylovSCFMixer::quarantine_to_recent(int keep) {
         hist_f_.erase(hist_f_.begin());
         if (!hist_d_.empty()) {
             hist_d_.erase(hist_d_.begin());
+        }
+        if (!hist_fock_.empty()) {
+            hist_fock_.erase(hist_fock_.begin());
         }
         if (!hist_e_.empty()) {
             hist_e_.erase(hist_e_.begin());
@@ -316,6 +328,9 @@ std::vector<double> KrylovSCFMixer::step(const std::vector<double>& x_in,
         if (!hist_d_.empty()) {
             hist_d_.erase(hist_d_.begin());
         }
+        if (!hist_fock_.empty()) {
+            hist_fock_.erase(hist_fock_.begin());
+        }
         if (!hist_e_.empty()) {
             hist_e_.erase(hist_e_.begin());
         }
@@ -324,6 +339,7 @@ std::vector<double> KrylovSCFMixer::step(const std::vector<double>& x_in,
     hist_f_.push_back(res);
     if (d_out != nullptr && d_out->size() == tot) {
         hist_d_.push_back(*d_out);
+        hist_fock_.push_back(x_out);
         hist_e_.push_back(energy_ha);
     }
 
@@ -332,9 +348,11 @@ std::vector<double> KrylovSCFMixer::step(const std::vector<double>& x_in,
     const bool decouple = (nspin_ >= 2 && spin_mode_ == core::SpinMixingMode::Decoupled);
     std::array<double, 6> w_chan = {w_cur, w_cur, w_cur, w_cur, w_cur, w_cur};
     if (decouple) {
-        w_chan[1] = 1.6 * w_cur;
-        w_chan[2] = 1.6 * w_cur;
-        w_chan[3] = 1.6 * w_cur;
+        // Spin channels mix faster, but never past a full step (w_cur > 0.625 overshot, R-A6).
+        const double w_spin = std::min(1.0, 1.6 * w_cur);
+        w_chan[1] = w_spin;
+        w_chan[2] = w_spin;
+        w_chan[3] = w_spin;
     }
 
     std::vector<std::vector<double>> hx_cs(mu, std::vector<double>(tot));
@@ -493,8 +511,9 @@ std::vector<double> KrylovSCFMixer::step(const std::vector<double>& x_in,
         }
 
         if (kind_ == core::MixerKind::AdiisToPulay && hist_d_.size() == mu &&
-            hist_e_.size() == mu) {
-            const auto c_adiis = solve_adiis_weights(hist_d_, hist_f_, hist_e_, nspin_, n_edges_);
+            hist_fock_.size() == mu && hist_e_.size() == mu) {
+            const auto c_adiis =
+                solve_adiis_weights(hist_d_, hist_fock_, hist_e_, nspin_, n_edges_);
             double res_max = 0.0;
             for (double v : res) {
                 res_max = std::max(res_max, std::abs(v));

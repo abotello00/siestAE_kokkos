@@ -17,41 +17,25 @@ namespace {
 
 constexpr double kVacuumAtomRadiusBohr = 3.0;
 
+/// Pauling electronegativity of Z = 1-86 (CRC Handbook; values in parentheses there, Pm Eu Tb
+/// Yb, are estimates). He, Ne and Ar have none and take Kr's 3.00 (OPEN_ISSUES R-A6: the table
+/// covered 15 elements, the rest defaulted to 1.90).
 double pauling_en(int z) noexcept {
-    switch (z) {
-    case 1:
-        return 2.20;
-    case 6:
-        return 2.55;
-    case 7:
-        return 3.04;
-    case 8:
-        return 3.44;
-    case 9:
-        return 3.98;
-    case 12:
-        return 1.31;
-    case 14:
-        return 1.90;
-    case 16:
-        return 2.58;
-    case 18:
-        return 3.00;
-    case 26:
-        return 1.83;
-    case 27:
-        return 1.88;
-    case 29:
-        return 1.90;
-    case 32:
-        return 2.01;
-    case 79:
-        return 2.54;
-    case 82:
-        return 2.33;
-    default:
-        return 1.90;
-    }
+    static constexpr std::array<double, 87> kEn = {
+        0.0,                                                                    // -
+        2.20, 3.00,                                                             // H-He
+        0.98, 1.57, 2.04, 2.55, 3.04, 3.44, 3.98, 3.00,                         // Li-Ne
+        0.93, 1.31, 1.61, 1.90, 2.19, 2.58, 3.16, 3.00,                         // Na-Ar
+        0.82, 1.00, 1.36, 1.54, 1.63, 1.66, 1.55, 1.83, 1.88, 1.91, 1.90, 1.65, // K-Zn
+        1.81, 2.01, 2.18, 2.55, 2.96, 3.00,                                     // Ga-Kr
+        0.82, 0.95, 1.22, 1.33, 1.60, 2.16, 1.90, 2.20, 2.28, 2.20, 1.93, 1.69, // Rb-Cd
+        1.78, 1.96, 2.05, 2.10, 2.66, 2.60,                                     // In-Xe
+        0.79, 0.89, 1.10, 1.12, 1.13, 1.14, 1.13, 1.17, 1.20, 1.20, 1.10, 1.22, // Cs-Dy
+        1.23, 1.24, 1.25, 1.10, 1.27,                                           // Ho-Lu
+        1.30, 1.50, 2.36, 1.90, 2.20, 2.20, 2.28, 2.54, 2.00,                   // Hf-Hg
+        1.62, 2.33, 2.02, 2.00, 2.20, 2.20,                                     // Tl-Rn
+    };
+    return (z >= 1 && z <= 86) ? kEn[static_cast<std::size_t>(z)] : 1.90;
 }
 
 } // namespace
@@ -118,10 +102,14 @@ ConditioningDescriptors estimate_conditioning_descriptors(const core::Structure&
     const double vol = std::max(structure.volume(), 1.0);
     const double vac_frac = estimate_vacuum_fraction(structure);
 
-    // Estimate active valence electrons from nuclear charges minus deep cores if present
+    // Valence electrons set the Thomas-Fermi screening: nuclear charges minus the core shells
+    // (two electrons per core orbital of the basis; OPEN_ISSUES R-A6, the total Z was used).
     double n_elec = 0.0;
     for (int z : structure.atomic_numbers) {
         n_elec += static_cast<double>(z);
+    }
+    for (int c : basis.is_core_orb) {
+        n_elec -= (c != 0) ? 2.0 : 0.0;
     }
     n_elec = std::max(n_elec - net_charge, 0.5);
     const double active_vol = vol * std::max(1.0 - vac_frac, 0.1);

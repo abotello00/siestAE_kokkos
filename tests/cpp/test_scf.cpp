@@ -279,7 +279,7 @@ TEST_CASE("Empty spin channel switches to density-matrix mixing; d/f-block energ
     REQUIRE(res_dm.state.outcome == SCFOutcome::Converged);
     REQUIRE(std::abs(res_dm.observables.final_post_scf_free_e -
                      res_auto.observables.final_post_scf_free_e) <= 1.0e-8);
-    // A6: iteration 0 is not pushed into the Pulay history with a zero residual (14 iterations
+    // R-A6: iteration 0 is not pushed into the Pulay history with a zero residual (14 iterations
     // before the fix, 10 after).
     INFO("density-matrix iterations " << res_dm.state.iteration);
     REQUIRE(res_dm.state.iteration <= 12);
@@ -313,4 +313,13 @@ TEST_CASE("Empty spin channel switches to density-matrix mixing; d/f-block energ
     // D-023 class defaults: 0.02 eV main group, 0.136 eV d block (3d/4d/5d), 0.05 eV 4f/5f.
     REQUIRE(bopts.energy_shift_ha < bopts.energy_shift_heavy_ha);
     REQUIRE(bopts.energy_shift_heavy_ha < bopts.energy_shift_tm_ha);
+}
+
+TEST_CASE("Decoupled spin mixing weight is capped at a full step (R-A6)", "[scf][mixer]") {
+    // nspin 2, one edge: input (0, 0), output (1, -1): zero charge residual, spin residual 2.
+    KrylovSCFMixer mixer(MixerKind::TikhonovPulay, 2, 1, SpinMixingMode::Decoupled, 4);
+    const auto next = mixer.step({0.0, 0.0}, {1.0, -1.0}, 0.9);
+    // Spin weight min(1, 1.6 * 0.9) = 1 lands on the output; 1.44 overshot it.
+    REQUIRE(next[0] == Catch::Approx(1.0).margin(1.0e-14));
+    REQUIRE(next[1] == Catch::Approx(-1.0).margin(1.0e-14));
 }
