@@ -429,32 +429,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
             sres.mulliken_charges = std::move(q_sym);
         }
         if (nspin >= 2 && sres.magnetic_moments.size() == nat_u) {
-            std::vector<std::array<double, 3>> m_sym(nat_u, {0.0, 0.0, 0.0});
-            for (int s = 0; s < sg.n_ops; ++s) {
-                const auto su = static_cast<std::size_t>(s);
-                const double tr_sgn = sg.time_reversals[su] ? -1.0 : 1.0;
-                const auto& r = sg.rotations_cart[su];
-                const double det = r[0] * (r[4] * r[8] - r[5] * r[7]) -
-                                   r[1] * (r[3] * r[8] - r[5] * r[6]) +
-                                   r[2] * (r[3] * r[7] - r[4] * r[6]);
-                const double axial_pref = inv_g * tr_sgn * det;
-                for (int ia = 0; ia < n_at; ++ia) {
-                    const auto iu = static_cast<std::size_t>(ia);
-                    const auto ja = static_cast<std::size_t>(sg.atom_map[su * nat_u + iu]);
-                    if (nspin == 2) {
-                        m_sym[iu][2] += inv_g * tr_sgn * sres.magnetic_moments[ja][2];
-                    } else {
-                        const auto& mj = sres.magnetic_moments[ja];
-                        for (int a = 0; a < 3; ++a) {
-                            m_sym[iu][static_cast<std::size_t>(a)] +=
-                                axial_pref * (r[static_cast<std::size_t>(a * 3 + 0)] * mj[0] +
-                                              r[static_cast<std::size_t>(a * 3 + 1)] * mj[1] +
-                                              r[static_cast<std::size_t>(a * 3 + 2)] * mj[2]);
-                        }
-                    }
-                }
-            }
-            sres.magnetic_moments = std::move(m_sym);
+            symmetry::symmetrize_atomic_moments(sg, nspin, sres.magnetic_moments);
         }
     };
 

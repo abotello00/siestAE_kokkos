@@ -17,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #if SIESTA_KOKKOS_HAS_SPGLIB
@@ -919,6 +920,38 @@ scf::KPointGrid build_ibz_kpoint_mesh(const core::Structure& structure, const Sp
     }
     out.time_reversal_folded = sg.has_time_reversal_k;
     return out;
+}
+
+void symmetrize_atomic_moments(const SpaceGroupData& sg, int nspin,
+                               std::vector<std::array<double, 3>>& moments) {
+    const auto nat_u = moments.size();
+    if (nspin < 2 || sg.n_ops <= 1 ||
+        sg.atom_map.size() != nat_u * static_cast<std::size_t>(sg.n_ops)) {
+        return;
+    }
+    const double inv_g = 1.0 / static_cast<double>(sg.n_ops);
+    std::vector<std::array<double, 3>> m_sym(nat_u, {0.0, 0.0, 0.0});
+    for (int s = 0; s < sg.n_ops; ++s) {
+        const auto su = static_cast<std::size_t>(s);
+        const double tr_sgn = sg.time_reversals[su] ? -1.0 : 1.0;
+        const auto& r = sg.rotations_cart[su]; // row-major C_S
+        const double det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) +
+                           r[2] * (r[3] * r[7] - r[4] * r[6]);
+        const double axial_pref = inv_g * tr_sgn * det;
+        for (std::size_t iu = 0; iu < nat_u; ++iu) {
+            const auto ju = static_cast<std::size_t>(sg.atom_map[su * nat_u + iu]);
+            const auto& mj = moments[ju];
+            if (nspin == 2) {
+                m_sym[iu][2] += inv_g * tr_sgn * mj[2];
+                continue;
+            }
+            for (std::size_t a = 0; a < 3; ++a) { // (C_S^T m_J)_a = sum_b C_ba m_b
+                m_sym[iu][a] += axial_pref * (r[0 * 3 + a] * mj[0] + r[1 * 3 + a] * mj[1] +
+                                              r[2 * 3 + a] * mj[2]);
+            }
+        }
+    }
+    moments = std::move(m_sym);
 }
 
 } // namespace siesta_kokkos::symmetry

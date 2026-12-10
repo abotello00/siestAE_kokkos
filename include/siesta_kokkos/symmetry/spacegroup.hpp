@@ -181,4 +181,22 @@ struct SpaceGroupData {
                                                     std::array<double, 3> shift = {0.0, 0.0, 0.0},
                                                     bool gamma_centered = true);
 
+/**
+ * @brief Symmetrize per-atom magnetic moments over the group (reported moments only).
+ *
+ * @par Theory
+ * Operation \f$S\f$ maps atom \f$I\f$ to \f$J = \pi_S(I)\f$, so an invariant axial moment obeys
+ * \f$\mathbf{m}_J = \pm\det(C_S)\, C_S \mathbf{m}_I\f$ (minus for primed operations). The
+ * projection is \f$\mathbf{m}_I \leftarrow |G|^{-1} \sum_S \pm\det(C_S)\, C_S^T
+ * \mathbf{m}_{\pi_S(I)}\f$; for collinear spin only the sign acts on \f$m_z\f$. (Before
+ * OPEN_ISSUES P2 the product used \f$C_S\f$, wrong for 3-, 4- and 6-fold operations permuting
+ * atoms.)
+ *
+ * @param sg Validated \c SpaceGroupData.
+ * @param nspin Spin dimension; nothing is done for \c nspin == 1.
+ * @param moments Per-atom moments \f$(m_x, m_y, m_z)\f$, symmetrized in place.
+ */
+void symmetrize_atomic_moments(const SpaceGroupData& sg, int nspin,
+                               std::vector<std::array<double, 3>>& moments);
+
 } // namespace siesta_kokkos::symmetry

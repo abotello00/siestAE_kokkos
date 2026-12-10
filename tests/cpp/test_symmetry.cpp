@@ -194,6 +194,7 @@ TEST_CASE("Space/magnetic groups and IBZ reduction match crystallography",
         // Non-collinear moments under nspin = 8
         core::SCFConfig cfg_nc = cfg;
         cfg_nc.nspin = 8;
+        cfg_nc.relativistic_mode = core::RelativisticMode::ZoraSoc;
         afm.initial_moments = {{1.5, 0.0, 1.5}, {-1.5, 0.0, 1.5}};
         const auto sg_nc = symmetry::extract_space_group(afm, cfg_nc);
         REQUIRE(sg_nc.is_magnetic);
@@ -742,5 +743,48 @@ TEST_CASE("Irreducible two-center and end-to-end IBZ SCF match full BZ/full grid
                         Catch::Approx(f_rot[d]).margin(5.0e-5));
             }
         }
+    }
+}
+
+TEST_CASE("Moment symmetrization uses C_S^T for atoms permuted by 3-fold axes (P2)",
+          "[symmetry][spacegroup]") {
+    // C3 about z permuting a triangle of atoms 0 -> 1 -> 2 -> 0 (op s maps I to atom_map[s, I]).
+    symmetry::SpaceGroupData sg;
+    sg.n_ops = 3;
+    sg.time_reversals = {false, false, false};
+    const double c = std::cos(2.0 * core::kPi / 3.0);
+    const double sn = std::sin(2.0 * core::kPi / 3.0);
+    const std::array<double, 9> c3 = {c, -sn, 0.0, sn, c, 0.0, 0.0, 0.0, 1.0}; // row-major
+    std::array<double, 9> c3sq{};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            for (int k = 0; k < 3; ++k) {
+                c3sq[i * 3 + j] += c3[i * 3 + k] * c3[k * 3 + j];
+            }
+        }
+    }
+    sg.rotations_cart = {{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}, c3, c3sq};
+    sg.atom_map = {0, 1, 2, 1, 2, 0, 2, 0, 1};
+    auto rot = [](const std::array<double, 9>& r, const std::array<double, 3>& v) {
+        return std::array<double, 3>{r[0] * v[0] + r[1] * v[1] + r[2] * v[2],
+                                     r[3] * v[0] + r[4] * v[1] + r[5] * v[2],
+                                     r[6] * v[0] + r[7] * v[1] + r[8] * v[2]};
+    };
+    // A C3-invariant non-collinear (120 degree) configuration is left unchanged; the old C_S
+    // product cancelled the in-plane components.
+    const std::array<double, 3> m0 = {1.0, 0.2, 0.5};
+    const std::vector<std::array<double, 3>> m_ref = {m0, rot(c3, m0), rot(c3sq, m0)};
+    auto m = m_ref;
+    symmetry::symmetrize_atomic_moments(sg, 8, m);
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t a = 0; a < 3; ++a) {
+            REQUIRE(m[i][a] == Catch::Approx(m_ref[i][a]).margin(1.0e-14));
+        }
+    }
+    // Collinear: m_z averaged over the orbit.
+    std::vector<std::array<double, 3>> mz = {{0.0, 0.0, 1.0}, {0.0, 0.0, 2.0}, {0.0, 0.0, 3.0}};
+    symmetry::symmetrize_atomic_moments(sg, 2, mz);
+    for (const auto& v : mz) {
+        REQUIRE(v[2] == Catch::Approx(2.0).margin(1.0e-14));
     }
 }
