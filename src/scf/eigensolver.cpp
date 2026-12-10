@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <exception>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -913,6 +914,37 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
     const double z_one[2]{1.0, 0.0};
     const double z_zero[2]{0.0, 0.0};
 
+    // (spin, k) solves (R-E7): independent, so with single-threaded LAPACK (dim below
+    // kThreadedLapackMinDim) they run in parallel instead of one after another on one thread.
+    // Every job writes only its own SolvedState; the band range is taken afterwards.
+    const std::size_t n_jobs = static_cast<std::size_t>(n_blk) * nk;
+    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(dim) == 1;
+    const auto run_jobs = [&](const auto& job) {
+        if (!parallel_jobs) {
+            for (std::size_t j = 0; j < n_jobs; ++j) {
+                job(j);
+            }
+            return;
+        }
+        std::vector<std::exception_ptr> errors(n_jobs);
+        Kokkos::parallel_for(
+            "siesta_kokkos_kpoint_solves",
+            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0, n_jobs),
+            [&](const std::size_t j) {
+                try {
+                    job(j);
+                } catch (...) {
+                    errors[j] = std::current_exception();
+                }
+            });
+        Kokkos::fence();
+        for (const auto& e : errors) {
+            if (e) {
+                std::rethrow_exception(e);
+            }
+        }
+    };
+
     if (is_nc) {
         const double* h0 = &h_sparse[0 * nnz_u];
         const double* h1 = &h_sparse[1 * nnz_u];
@@ -920,7 +952,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
         const double* h3 = &h_sparse[3 * nnz_u];
         const double* h4 = &h_sparse[4 * nnz_u];
         const double* h5 = &h_sparse[5 * nnz_u];
-        for (std::size_t ik = 0; ik < nk; ++ik) {
+        run_jobs([&](const std::size_t ik) {
             const auto& pk = prepared_[ik];
             auto& st = states[ik];
             st.is_real = false;
@@ -975,9 +1007,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                 frozen_core_solve(dim, std::move(h_2n), vi_nc, ci_nc, st.sinv_spinor.data(),
                                   z2.data(), chol2.data(), st.evals, st.c_cplx, st.g_cplx,
                                   st.wcc_cplx, st.tr_core);
-                e_min = std::min(e_min, st.evals.front());
-                e_max = std::max(e_max, st.evals.back());
-                continue;
+                return;
             }
 
             std::vector<std::complex<double>> chol_c;
@@ -1083,170 +1113,162 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     }
                 }
             }
-            e_min = std::min(e_min, st.evals.front());
-            e_max = std::max(e_max, st.evals.back());
-        }
+        });
     } else {
-        for (int s = 0; s < nspin; ++s) {
+        run_jobs([&](const std::size_t job) {
+            const auto s = static_cast<int>(job / nk);
+            const std::size_t ik = job % nk;
             const double* hs_ptr = &h_sparse[static_cast<std::size_t>(s) * nnz_u];
-            for (std::size_t ik = 0; ik < nk; ++ik) {
-                const auto& pk = prepared_[ik];
-                auto& st = states[static_cast<std::size_t>(s) * nk + ik];
-                st.is_real = pk.is_real_k;
+            const auto& pk = prepared_[ik];
+            auto& st = states[static_cast<std::size_t>(s) * nk + ik];
+            st.is_real = pk.is_real_k;
 
-                if (frozen) {
-                    if (pk.is_real_k) {
-                        std::vector<double> h_mat;
-                        assemble_bloch_real(n, pattern_, hs_ptr, edge_shift_,
-                                            bloch_phases(pk.k_frac, shifts_), h_mat);
-                        frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
-                                          pk.fc_sinv_real.data(), pk.fc_z_real.data(),
-                                          pk.chol_real.data(), st.evals, st.c_real, st.g_real,
-                                          st.wcc_real, st.tr_core);
-                    } else {
-                        std::vector<std::complex<double>> h_mat;
-                        assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
-                                            bloch_phases(pk.k_frac, shifts_), h_mat);
-                        frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
-                                          pk.fc_sinv_cplx.data(), pk.fc_z_cplx.data(),
-                                          pk.chol_cplx.data(), st.evals, st.c_cplx, st.g_cplx,
-                                          st.wcc_cplx, st.tr_core);
-                    }
-                    e_min = std::min(e_min, st.evals.front());
-                    e_max = std::max(e_max, st.evals.back());
-                    continue;
-                }
-
+            if (frozen) {
                 if (pk.is_real_k) {
                     std::vector<double> h_mat;
                     assemble_bloch_real(n, pattern_, hs_ptr, edge_shift_,
                                         bloch_phases(pk.k_frac, shifts_), h_mat);
-                    if (pk.use_cholesky) {
-                        dtrsm_("L", "L", "N", "N", &n, &n, &one, pk.chol_real.data(), &n,
-                               h_mat.data(), &n);
-                        dtrsm_("R", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n,
-                               h_mat.data(), &n);
-                    } else {
-                        // H' = X^T H X using simple loop over columns (clean & small dense n)
-                        std::vector<double> tmp(nu * nu, 0.0);
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const double xkj =
-                                    pk.lowdin_real[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    tmp[static_cast<std::size_t>(i + j * n)] +=
-                                        h_mat[static_cast<std::size_t>(i + k * n)] * xkj;
-                                }
-                            }
-                        }
-                        std::fill(h_mat.begin(), h_mat.end(), 0.0);
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const double tkj = tmp[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    h_mat[static_cast<std::size_t>(i + j * n)] +=
-                                        pk.lowdin_real[static_cast<std::size_t>(k + i * n)] * tkj;
-                                }
-                            }
-                        }
-                    }
-                    for (int j = 0; j < n; ++j) {
-                        for (int i = j + 1; i < n; ++i) {
-                            const double avg = 0.5 * (h_mat[i + j * n] + h_mat[j + i * n]);
-                            h_mat[i + j * n] = avg;
-                            h_mat[j + i * n] = avg;
-                        }
-                    }
-                    lapack_dsyevd(n, h_mat.data(), st.evals);
-                    if (pk.use_cholesky) {
-                        dtrsm_("L", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n,
-                               h_mat.data(), &n);
-                        st.c_real = std::move(h_mat);
-                    } else {
-                        st.c_real.assign(nu * nu, 0.0);
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const double ckj = h_mat[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    st.c_real[static_cast<std::size_t>(i + j * n)] +=
-                                        pk.lowdin_real[static_cast<std::size_t>(i + k * n)] * ckj;
-                                }
-                            }
-                        }
-                    }
+                    frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
+                                      pk.fc_sinv_real.data(), pk.fc_z_real.data(),
+                                      pk.chol_real.data(), st.evals, st.c_real, st.g_real,
+                                      st.wcc_real, st.tr_core);
                 } else {
                     std::vector<std::complex<double>> h_mat;
                     assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
                                         bloch_phases(pk.k_frac, shifts_), h_mat);
-                    if (pk.use_cholesky) {
-                        ztrsm_("L", "L", "N", "N", &n, &n, z_one,
-                               reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
-                               reinterpret_cast<double*>(h_mat.data()), &n);
-                        ztrsm_("R", "L", "C", "N", &n, &n, z_one,
-                               reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
-                               reinterpret_cast<double*>(h_mat.data()), &n);
-                    } else {
-                        std::vector<std::complex<double>> tmp(nu * nu, {0.0, 0.0});
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const auto xkj =
-                                    pk.lowdin_cplx[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    tmp[static_cast<std::size_t>(i + j * n)] +=
-                                        h_mat[static_cast<std::size_t>(i + k * n)] * xkj;
-                                }
-                            }
-                        }
-                        std::fill(h_mat.begin(), h_mat.end(), std::complex<double>(0.0, 0.0));
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const auto tkj = tmp[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    h_mat[static_cast<std::size_t>(i + j * n)] +=
-                                        std::conj(
-                                            pk.lowdin_cplx[static_cast<std::size_t>(k + i * n)]) *
-                                        tkj;
-                                }
-                            }
-                        }
-                    }
+                    frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
+                                      pk.fc_sinv_cplx.data(), pk.fc_z_cplx.data(),
+                                      pk.chol_cplx.data(), st.evals, st.c_cplx, st.g_cplx,
+                                      st.wcc_cplx, st.tr_core);
+                }
+                return;
+            }
+
+            if (pk.is_real_k) {
+                std::vector<double> h_mat;
+                assemble_bloch_real(n, pattern_, hs_ptr, edge_shift_,
+                                    bloch_phases(pk.k_frac, shifts_), h_mat);
+                if (pk.use_cholesky) {
+                    dtrsm_("L", "L", "N", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
+                           &n);
+                    dtrsm_("R", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
+                           &n);
+                } else {
+                    // H' = X^T H X using simple loop over columns (clean & small dense n)
+                    std::vector<double> tmp(nu * nu, 0.0);
                     for (int j = 0; j < n; ++j) {
-                        for (int i = j; i < n; ++i) {
-                            if (i == j) {
-                                h_mat[i + i * n] =
-                                    std::complex<double>(h_mat[i + i * n].real(), 0.0);
-                            } else {
-                                const auto avg =
-                                    0.5 * (h_mat[i + j * n] + std::conj(h_mat[j + i * n]));
-                                h_mat[i + j * n] = avg;
-                                h_mat[j + i * n] = std::conj(avg);
+                        for (int k = 0; k < n; ++k) {
+                            const double xkj = pk.lowdin_real[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                tmp[static_cast<std::size_t>(i + j * n)] +=
+                                    h_mat[static_cast<std::size_t>(i + k * n)] * xkj;
                             }
                         }
                     }
-                    lapack_zheevd(n, h_mat.data(), st.evals);
-                    if (pk.use_cholesky) {
-                        ztrsm_("L", "L", "C", "N", &n, &n, z_one,
-                               reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
-                               reinterpret_cast<double*>(h_mat.data()), &n);
-                        st.c_cplx = std::move(h_mat);
-                    } else {
-                        st.c_cplx.assign(nu * nu, {0.0, 0.0});
-                        for (int j = 0; j < n; ++j) {
-                            for (int k = 0; k < n; ++k) {
-                                const auto ckj = h_mat[static_cast<std::size_t>(k + j * n)];
-                                for (int i = 0; i < n; ++i) {
-                                    st.c_cplx[static_cast<std::size_t>(i + j * n)] +=
-                                        pk.lowdin_cplx[static_cast<std::size_t>(i + k * n)] * ckj;
-                                }
+                    std::fill(h_mat.begin(), h_mat.end(), 0.0);
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            const double tkj = tmp[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                h_mat[static_cast<std::size_t>(i + j * n)] +=
+                                    pk.lowdin_real[static_cast<std::size_t>(k + i * n)] * tkj;
                             }
                         }
                     }
                 }
-
-                e_min = std::min(e_min, st.evals.front());
-                e_max = std::max(e_max, st.evals.back());
+                for (int j = 0; j < n; ++j) {
+                    for (int i = j + 1; i < n; ++i) {
+                        const double avg = 0.5 * (h_mat[i + j * n] + h_mat[j + i * n]);
+                        h_mat[i + j * n] = avg;
+                        h_mat[j + i * n] = avg;
+                    }
+                }
+                lapack_dsyevd(n, h_mat.data(), st.evals);
+                if (pk.use_cholesky) {
+                    dtrsm_("L", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
+                           &n);
+                    st.c_real = std::move(h_mat);
+                } else {
+                    st.c_real.assign(nu * nu, 0.0);
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            const double ckj = h_mat[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                st.c_real[static_cast<std::size_t>(i + j * n)] +=
+                                    pk.lowdin_real[static_cast<std::size_t>(i + k * n)] * ckj;
+                            }
+                        }
+                    }
+                }
+            } else {
+                std::vector<std::complex<double>> h_mat;
+                assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
+                                    bloch_phases(pk.k_frac, shifts_), h_mat);
+                if (pk.use_cholesky) {
+                    ztrsm_("L", "L", "N", "N", &n, &n, z_one,
+                           reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
+                           reinterpret_cast<double*>(h_mat.data()), &n);
+                    ztrsm_("R", "L", "C", "N", &n, &n, z_one,
+                           reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
+                           reinterpret_cast<double*>(h_mat.data()), &n);
+                } else {
+                    std::vector<std::complex<double>> tmp(nu * nu, {0.0, 0.0});
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            const auto xkj = pk.lowdin_cplx[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                tmp[static_cast<std::size_t>(i + j * n)] +=
+                                    h_mat[static_cast<std::size_t>(i + k * n)] * xkj;
+                            }
+                        }
+                    }
+                    std::fill(h_mat.begin(), h_mat.end(), std::complex<double>(0.0, 0.0));
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            const auto tkj = tmp[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                h_mat[static_cast<std::size_t>(i + j * n)] +=
+                                    std::conj(pk.lowdin_cplx[static_cast<std::size_t>(k + i * n)]) *
+                                    tkj;
+                            }
+                        }
+                    }
+                }
+                for (int j = 0; j < n; ++j) {
+                    for (int i = j; i < n; ++i) {
+                        if (i == j) {
+                            h_mat[i + i * n] = std::complex<double>(h_mat[i + i * n].real(), 0.0);
+                        } else {
+                            const auto avg = 0.5 * (h_mat[i + j * n] + std::conj(h_mat[j + i * n]));
+                            h_mat[i + j * n] = avg;
+                            h_mat[j + i * n] = std::conj(avg);
+                        }
+                    }
+                }
+                lapack_zheevd(n, h_mat.data(), st.evals);
+                if (pk.use_cholesky) {
+                    ztrsm_("L", "L", "C", "N", &n, &n, z_one,
+                           reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
+                           reinterpret_cast<double*>(h_mat.data()), &n);
+                    st.c_cplx = std::move(h_mat);
+                } else {
+                    st.c_cplx.assign(nu * nu, {0.0, 0.0});
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            const auto ckj = h_mat[static_cast<std::size_t>(k + j * n)];
+                            for (int i = 0; i < n; ++i) {
+                                st.c_cplx[static_cast<std::size_t>(i + j * n)] +=
+                                    pk.lowdin_cplx[static_cast<std::size_t>(i + k * n)] * ckj;
+                            }
+                        }
+                    }
+                }
             }
-        }
+        });
+    }
+    for (const auto& st : states) {
+        e_min = std::min(e_min, st.evals.front());
+        e_max = std::max(e_max, st.evals.back());
     }
     (void)z_zero;
 
