@@ -115,6 +115,9 @@ def test_settings_validation() -> None:
         sk.Settings(spin="spin-orbit", relativity="zora")
     assert sk.Settings(spin="spin-orbit").relativistic_mode == "zora_soc"
     assert sk.Settings(relativity="none").relativistic_mode == "non_relativistic"
+    with pytest.raises(ValueError):  # case-insensitive (U5)
+        sk.Settings(relativity="ZORA-SOC")
+    assert sk.Settings(spin="spin-orbit", relativity="ZORA-SOC").relativistic_mode == "zora_soc"
 
 
 def test_mixed_periodicity_rejected() -> None:

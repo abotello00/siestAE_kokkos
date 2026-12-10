@@ -54,8 +54,9 @@ namespace siesta_kokkos::species {
  * Mirrors Junquera enthalpy optimization settings in SIESTA/jsiesta.
  */
 struct BasisOptConfig {
-    /// Confinement pressure \f$P_{\text{conf}}\f$ in Hartree/Bohr^3 (~0.002 Ha/Bohr^3 default).
-    double pressure_ha_per_bohr3 = 0.002;
+    /// Confinement pressure \f$P_{\text{conf}}\f$ in Hartree/Bohr^3: default 0.2 GPa, as in
+    /// SIESTA and the Python interface (1 Ha/Bohr^3 = 29421.0157 GPa; the old 0.002 was 58.8 GPa).
+    double pressure_ha_per_bohr3 = 0.2 / 29421.015697;
     /// Maximum number of SCF basis evaluations.
     int max_evals = 60;
     /// Enthalpy convergence tolerance in Hartree.

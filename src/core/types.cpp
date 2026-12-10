@@ -292,6 +292,11 @@ void SCFConfig::validate() const {
     if (relativistic_mode == RelativisticMode::ZoraSoc && nspin != 8) {
         throw std::invalid_argument("SCFConfig ZoraSoc requires nspin == 8.");
     }
+    if (nspin == 8 && relativistic_mode != RelativisticMode::ZoraSoc) {
+        throw std::invalid_argument(
+            "SCFConfig nspin == 8 (spin-orbit spinors) requires relativistic_mode ZoraSoc; use "
+            "nspin == 4 for non-collinear spin without spin-orbit coupling.");
+    }
 }
 
 void Observables::validate(int expected_n_atoms) const {

@@ -144,6 +144,10 @@ TEST_CASE("SCFConfig and Observables DM_out invariants", "[core][invariants]") {
     bad_soc.nspin = 2;
     REQUIRE_THROWS_AS(bad_soc.validate(), std::invalid_argument);
 
+    SCFConfig bad_nc = cfg; // spin-orbit spinors without ZORA SOC (U5)
+    bad_nc.nspin = 8;
+    REQUIRE_THROWS_AS(bad_nc.validate(), std::invalid_argument);
+
     Observables obs;
     obs.outcome = SCFOutcome::Converged;
     obs.dm_out_recomputed = false;

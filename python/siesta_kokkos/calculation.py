@@ -265,9 +265,10 @@ class Settings:
         if self.mixing.lower() not in MIXING_MODES:
             raise ValueError(f"unknown mixing {self.mixing!r}; use hamiltonian or density")
         soc = self.nspin == 8
-        if soc and self.relativity not in (None, "zora-soc"):
+        rel = None if self.relativity is None else self.relativity.lower()
+        if soc and rel not in (None, "zora-soc"):
             raise ValueError("spin='spin-orbit' needs relativity='zora-soc'")
-        if self.relativity == "zora-soc" and not soc:
+        if rel == "zora-soc" and not soc:
             raise ValueError("relativity='zora-soc' needs spin='spin-orbit'")
 
     @property
