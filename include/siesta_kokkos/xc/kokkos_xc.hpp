@@ -487,7 +487,7 @@ KOKKOS_INLINE_FUNCTION Dual<N> r2scan_exchange(const Dual<N>& n_up, const Dual<N
                                                const Dual<N>& tau_up, const Dual<N>& tau_dn) {
     // An empty channel is floored to exactly 1e-15 (floor_polarized_mgga); test it before the
     // spin-scaling factor 2, or r2scan_exchange_spin's own 1e-15 guard is passed at 2e-15 and the
-    // floored sigma/tau give huge spurious potentials (OPEN_ISSUES P6).
+    // floored sigma/tau give huge spurious potentials (OPEN_ISSUES R-P6).
     constexpr double kEmptyChannel = 1.0e-15;
     Dual<N> ex(0.0);
     if (n_up.v > kEmptyChannel) {

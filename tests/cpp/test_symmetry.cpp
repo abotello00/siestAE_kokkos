@@ -746,7 +746,7 @@ TEST_CASE("Irreducible two-center and end-to-end IBZ SCF match full BZ/full grid
     }
 }
 
-TEST_CASE("Moment symmetrization uses C_S^T for atoms permuted by 3-fold axes (P2)",
+TEST_CASE("Moment symmetrization uses C_S^T for atoms permuted by 3-fold axes (R-P2)",
           "[symmetry][spacegroup]") {
     // C3 about z permuting a triangle of atoms 0 -> 1 -> 2 -> 0 (op s maps I to atom_map[s, I]).
     symmetry::SpaceGroupData sg;

@@ -141,7 +141,7 @@ struct RadialAtomResult {
  * Aufbau occupations with the standard d/f exceptions; core shells are those below the outermost
  * principal shell of the period (s and p of the second outermost shell included, its d shell
  * excluded); the lanthanide 4f (Ce-Lu) is valence. The period's ns shell is always listed, with
- * zero occupation for Pd (OPEN_ISSUES P5).
+ * zero occupation for Pd (OPEN_ISSUES R-P5).
  *
  * @par Algorithm
  * Table lookup; no Kohn-Sham solve (eigenvalues and radial functions are left empty).

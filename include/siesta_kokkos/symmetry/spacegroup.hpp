@@ -189,7 +189,7 @@ struct SpaceGroupData {
  * \f$\mathbf{m}_J = \pm\det(C_S)\, C_S \mathbf{m}_I\f$ (minus for primed operations). The
  * projection is \f$\mathbf{m}_I \leftarrow |G|^{-1} \sum_S \pm\det(C_S)\, C_S^T
  * \mathbf{m}_{\pi_S(I)}\f$; for collinear spin only the sign acts on \f$m_z\f$. (Before
- * OPEN_ISSUES P2 the product used \f$C_S\f$, wrong for 3-, 4- and 6-fold operations permuting
+ * OPEN_ISSUES R-P2 the product used \f$C_S\f$, wrong for 3-, 4- and 6-fold operations permuting
  * atoms.)
  *
  * @param sg Validated \c SpaceGroupData.

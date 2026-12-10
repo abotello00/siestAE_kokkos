@@ -105,6 +105,70 @@ NEGF, electron-phonon) do not fit an all-electron, small-cell reference code.
 | F3 | Export of the ab initio tight-binding Hamiltonian H(R), S(R) | Lin et al. 2024 sec. 3.5 | Band unfolding, Berry curvature, optical response by post-processing; off the reference goal | **done (D-025)**: `Calculation.run(tight_binding=...)` writes H(T), S(T) with orbital/geometry metadata; `load_tight_binding`, `TightBinding.bloch/eigenvalues`; bands reproduce the engine's to 1e-7 eV |
 | F4 | SIESTA `.ion.nc` species files from the all-electron reference (user goal, 2026-12-02) | SIESTA 5.4.2 `Fe.ion.nc` (PseudoDojo, DZP): PAO tables `orb(norbs, 500)` with `cutoff`, `delta`, n/l/zeta/polarisation/population per orbital; KB projectors `proj`, `pjnl_ekb`; `vna` (neutral-atom potential of the PAO valence density); `chlocal`, `reduced_vlocal`; NLCC `core`; `Self_energy`, `Valence_charge` | Hand SIESTA a basis tuned against the all-electron frozen-core reference | **partly done (D-027)**, route (b): `siesta_kokkos.ion.make_ion_nc(template, output, radii)` keeps a SIESTA-written file's pseudopotential tables and replaces the PAOs and V_na by the pseudo-atom solved with the file's own KB projectors (the solid's Hamiltonian), confined with the all-electron recipe at radii from `optimize_basis` against the frozen-core reference (`radii_from_optimize_basis`). Engine `--pseudo-atom` (`species::generate_pseudo_basis`). Validated in SIESTA 5.4.2: with SIESTA's conventions the regenerated Si/Fe DZP give E_tot +10.7 / -83 meV and the Fe moment 2.2143 vs 2.2130 muB of SIESTA's own; SZ +35 meV (Si), -2.17 eV (Fe, KB 4s). Si SIESTA EOS against the frozen-core tier3 EOS: export with optimised radii epsilon 0.303 vs SIESTA default DZP 0.371 (V0 -0.48 vs +0.60 %); DZP remains basis-limited. TZP and tiers exported (`nzeta`, `tier=k`): Si SIESTA EOS with the tier3 export epsilon 0.017 against both the frozen-core tier3 and WIEN2k/FLEUR (V0 -0.009 %), tier2 0.18, TZP 0.39 (SIESTA's own TZP 0.47). Fe/W/Pb tier3 exports (l <= 3, `lmax=3`, for the spglib SIESTA branch's DM symmetrisation) against the frozen-core tier3 EOS: Fe 0.021, W 0.009, Pb 0.171 (pseudopotential-limited: tier4 0.192; PseudoDojo 0.4 FR because the local 0.5 Pb PSML has shifted projectors), vs SIESTA DZP 1.346 / 0.319 / 0.530 (`siesta_ion_export_metals_eos.json`). PSML input without a template done (`ion_from_psml`, Siesta's tables exactly; PSML-built tier3 files reproduce the template-route EOS). Left: g functions once SIESTA's DM symmetrisation supports l = 4; fully relativistic (lj) projectors for SIESTA spin-orbit runs; double polarisation; spillage-based compact bases (F1) |
 
+## R. Independent review (2026-12-10, `../skk_eval/report/report.tex`)
+
+49 findings (P physics, A numerical accuracy, U usability, E efficiency), prefixed `R-` here and in code
+comments so they do not clash with the IDs above. "Verified" is our own reading of the code and, where noted, a
+measurement; the review's severity is not repeated where we disagree with it. Phase 1 fixes are on branch
+`Bug_fixing`, one commit per item.
+
+| # | Finding (review) | Verification | Status |
+|---|---|---|---|
+| R-P1 | Time-reversal k-folding with symmetry off and for spinors | **Confirmed, silently wrong**: spinor meshes were folded k/-k without the Kramers partner (GaAs SOC 3x3x3: max abs DM error 0.58 from the full mesh); symmetry-off P1 also folded | **done**: spinor DM/EDM add the partner J G* J^T when folded; no folding for spinors without symmetry; folding kept for collinear magnets (exact); no spin seed for folded (grey-group) spinor meshes. Test: folded = full mesh to 1e-10 |
+| R-P2 | Moment symmetrization uses C_S instead of C_S^T | **Confirmed** (op S maps I to atom_map[S, I]); affects the reported moments only, for 3-, 4-, 6-fold axes permuting atoms | **done**: `symmetry::symmetrize_atomic_moments`, C3 triangle test |
+| R-P3 | No force/stress derivative of the D-022 on-site ZORA grid term | **Confirmed**; size unknown; the fixed-DM FD test leaves the term out of the energy | open (Phase 2: FD test on Au2, fcc Au) |
+| R-P4 | Mixed PBC (slabs, wires) accepted with a 3D Ewald sum | **Confirmed** | **done**: rejected in `Structure::validate()` and Python `Structure` |
+| R-P5 | Pd and lanthanide shell configurations | **Confirmed**: Pd (no 5s occupied) had 3d/4s/4p valence, no 5s and no polarization; Ce-Lu 4f core; docs claimed actinides (Z <= 86) | **done**: outermost n from the period (Pd: 4d + empty 5s, 5p polarization); Ce-Lu 4f valence; actinide claims removed. NIST free-atom tests unchanged |
+| R-P6 | r2SCAN empty-channel guard bypass (+ PBE correlation singularity) | **Confirmed**: the 1e-15 floor doubled to 2e-15 passed the guard (v_tau 3.1e3, v_sigma -3.9e17 in the empty channel). The PBE part is the known D-019 behaviour (A3) | **done**: guard before the spin scaling; test against Libxc |
+| R-P7 | Non-collinear GGA/meta-GGA without transverse terms | **Confirmed**: frozen local axis, as in most codes | open (Phase 2: document, test on a canted dimer) |
+| R-P8 | `spectrum_tier` discards ZORA-SOC p1/2 functions; non-relativistic polarization | **Confirmed** (j = 1/2 skipped at basis_gen.cpp:444) | open (Phase 2: Pb SOC with tiers) |
+| R-P9 | Charged cells: no jellium alignment, no dipole/slab corrections | Overstated: the average-potential convention cancels in total energies; dipole corrections moot with R-P4 | open (low) |
+| R-P10 | Unscaled ZORA as the cause of the Ag/Au +0.2 % V0 plateau | Hypothesis, consistent with A4 above | open (A4) |
+| R-P11 | Harris non-stationary, rVV10 unwired, Libxc hybrids, missing physics | **Confirmed** for Libxc: hybrids ran without exact exchange, Laplacian meta-GGAs got a null Laplacian; Harris is report-only | **partly done**: Libxc hybrids, Laplacian meta-GGAs and VV10 functionals rejected; rest open |
+| R-P12 | `.ion.nc`/PSML export and pseudo-atom bugs | not verified | open |
+| R-P13 | Atomic virial, frozen-core high-pressure fragility, evaluator gaps | not verified | open |
+| R-A1 | Rayleigh cancellation in off-site L = 6-8 two-centre integrals | **Confirmed** switch at r_direct = 0.15 L + 0.05; effect on matrix elements to be measured | open (Phase 2) |
+| R-A2 | R(r)/r^l clamped at r <= 1e-3 Bohr | **Confirmed**; effect on heavy ZORA-SOC cusps to be measured | open (Phase 2, with R-P8) |
+| R-A3 | Cutoff taper onset 0.80 inside soft-confinement onset 0.90 | **Confirmed** (amplitude 0.25 at 0.9 r_c); effect to be measured | open (Phase 2) |
+| R-A4 | Upward recurrence in `gaussian_multipole_gamma` | Overstated: 1e-12 to 1e-10 in our parameter range | open (low) |
+| R-A5 | High-l radial Poisson stencil noise | Unproven | open (low) |
+| R-A6 | Density-matrix mixing: zero residual in the Pulay history; ADIIS flaws; mixer details | **Confirmed**: iteration 0 pushed with D_in = D_out; ADIIS took the residuals H_out - H_in as Fock matrices and lacked the spinor trace weights; decoupled spin weight 1.6 w unbounded; descriptors used total Z for k_F and 15 Pauling values. Measured, no change needed: ADIIS still returns the newest iterate alone on our monotone SCFs (all <D_i - D_n, F_n> > 0, energies falling), i.e. damped linear mixing until the residual is below 0.1 (Pb2 SOC 29 vs Pulay 9 iterations, before and after); quarantining the history when annealing ends gave Al 8 -> 8, Cu 15 -> 16, Fe 14 -> 14 iterations, not applied. Kerker preconditioning is a new feature, not a defect | **done**: iteration 0 skipped (H2O 16 -> 11, H 14 -> 10, Si2 17 -> 13 iterations); ADIIS uses H_out and the driver's trace weights; spin weight capped at 1; full Pauling table Z <= 86 and valence electrons (core orbitals of the basis) in the recommender |
+| R-A7 | `spherical_bessel_jl` cancellation, Miller overflow | Negligible at our arguments | open (low) |
+| R-A8 | Grid quadrature, radial solver, basis optimizer, pseudo-atom precision | not verified | open |
+| R-A9 | No canonical orthogonalization; Fermi bisection not centred for insulators | not verified (see A11 above) | open |
+| R-A10 | Splines, stretched-k aliasing, on-site kL = 4, symmetry tolerance | not verified | open |
+| R-A11 | No NaN/Inf validation, constant drifts, BM fit maxima | not verified | open |
+| R-A12 | Verification blind spots | **Confirmed**: `--require-refs` is never read (tests/parity/conftest.py); two parity tests transpose the cell (`rows.T.reshape(-1)`, harmless for symmetric FCC) | open (Phase 4) |
+| R-U1 | Clean pip install: scipy missing, `np.trapezoid` needs numpy 2 | **Confirmed** | **done**: scipy dependency, `np.trapz` fallback |
+| R-U2 | `band_edges()` crash without LUMO; `is_insulator()` true for Gamma-only metals | **Confirmed** (fcc Al at Gamma: 12 of 13 electrons below E_F, reported insulating) | **done**: electron-count check (frozen core added back); missing edge is nan |
+| R-U3 | `find_engine()` prefers the CPU build; silent device fallback | **Confirmed** | open (Phase 4) |
+| R-U4 | Presets (Apple Silicon, Linux OpenBLAS), `.clang-tidy`, no C++ CI | **Confirmed**: CI builds no C++ | open (Phase 4) |
+| R-U5 | Basis-opt pressure default 58.8 GPa, `case_json` round trip, ZORA-SOC case check | **Confirmed**: C++ default 0.002 Ha/Bohr^3; Python relativity check case-sensitive; nspin 8 accepted without ZoraSoc; `case_json` did not read or write `mixing_mode`, `mixer_kind`, `spin_mixing_mode` (the app read the first two, ignoring an unknown `mixing_mode`); unknown config keys silently ignored | **done**: 0.2 GPa default, case-insensitive check, nspin 8 requires ZoraSoc; the mixing keys round-trip through `case_json` and unknown values are errors; unknown config keys are listed in a warning on stderr |
+| R-U6 | Hexagonal even-mesh k-shift; FDF parser pitfalls | not verified | open (Phase 4) |
+| R-U7 | Stale docs (performance SZ/DZP, DZP epsilon) | **Confirmed** | **done** |
+| R-U8 | No ASE/pymatgen/Wannier90/sisl interfaces | Feature request | open |
+| R-U9 | No DM restart, live progress, `.FA`/`.EIG` output | Feature request; not verified | open |
+| R-U10 | `concepts.hpp` interfaces, global state | not verified | open |
+| R-U11 | CLI ergonomics, `TwoCenterEngine` mapping | not verified | open |
+| R-U12 | FDF/Settings parity, D3 options, examples | not verified | open |
+| R-E1 | Genoa Hartree scaling wall | **Confirmed**: `point_chunk_count` caps at ~45 chunks for Si-216 (512 MiB / adjoint bytes), matching the 48-core plateau (C1) | open (Phase 3) |
+| R-E2 | Fragmented GPU offload, transfers per iteration | Consistent with D2 | open (D2) |
+| R-E3 | `VmatFunctor` shared-memory bank conflicts (stride 32) | **Confirmed** | open (Phase 3: pad to 33) |
+| R-E4 | Grid batching, no angular pruning | not verified | open (Phase 3) |
+| R-E5 | O(N^2) Hartree scans, `g_cut`, GPU stress atomics | not verified | open |
+| R-E6 | Duplicate KS/Hartree evaluations | **Confirmed** for SOC forces (two `evaluate_with_forces`) | open (Phase 3) |
+| R-E7 | Serial k-points, small-dim threading, LAPACK | not verified (C4/C6) | open (Phase 3) |
+| R-E8 | -O2 presets vs SIESTA -O3 -march=native | Overstated: the Snellius benchmarks were Release `-march=znver4/znver2`; the presets are RelWithDebInfo | open (low) |
+| R-E9 | Pinned streaming, host RAM on GPU | not verified | open |
+| R-E10 | Wigner-D QR, symmetry ELL padding | not verified | open |
+| R-E11 | `pseudo_atom` dense eigensolver, repeated atoms in `basis_opt` | not verified | open |
+| R-E12 | Subprocess start-up, JSON tight binding, Python loops | not verified | open |
+
+**Review plan.** Phase 1 (done, branch `Bug_fixing`): R-P1, R-P2, R-P4, R-P5, R-P6, R-P11 (Libxc part), R-A6,
+R-U1, R-U2, R-U5, R-U7. Phase 2, measurements first: R-P3 FD test, R-A1, R-A2 + R-P8
+(Pb SOC), R-A3, R-P7. Phase 3, performance: R-E1 chunk cap, R-E3 padding, R-E6, then R-E2, R-E4, R-E7.
+Phase 4, infrastructure: C++ CI and presets (R-U4, R-E8), R-U3, R-U6, R-A12 test fixes.
+
 ## Plan
 
 **Phase 1 - correctness (1-2 sessions)**

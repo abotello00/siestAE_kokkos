@@ -583,7 +583,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         } else {
             const auto ia = static_cast<std::size_t>(grid.atom_of_point[p]);
             // A folded spinor mesh means a grey group (time reversal is a symmetry): the density
-            // stays paramagnetic, so no spin seed (OPEN_ISSUES P1).
+            // stays paramagnetic, so no spin seed (OPEN_ISSUES R-P1).
             double pol = (is_nc && kgrid.time_reversal_folded) ? 0.0 : 0.05;
             if (!structure.initial_moments.empty()) {
                 const auto& m = structure.initial_moments[ia];
@@ -772,7 +772,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
             dm_in = mixer.step(dm_in, sol.dm_sparse, ctrl.w_cur);
         } else {
             // Iteration 0 has no density-matrix input (dm_in is its own output): a zero residual
-            // in the history would make the Pulay matrix singular (OPEN_ISSUES A6). Its output is
+            // in the history would make the Pulay matrix singular (OPEN_ISSUES R-A6). Its output is
             // the next input.
             dm_in = sol.dm_sparse;
         }

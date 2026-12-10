@@ -101,7 +101,7 @@ ElementConfig default_element_config(int z) {
         set_pair(11, 1, 13, 10);
     }
 
-    // Outermost n from the period, not from the occupied shells (OPEN_ISSUES P5): Pd ([Kr] 4d10)
+    // Outermost n from the period, not from the occupied shells (OPEN_ISSUES R-P5): Pd ([Kr] 4d10)
     // keeps an empty 5s valence shell, so it gets 4s/4p semicore, a 5s basis and 5p polarization.
     const int max_n = (z <= 2)    ? 1
                       : (z <= 10) ? 2

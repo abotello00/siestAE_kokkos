@@ -322,7 +322,7 @@ TEST_CASE("Device-native Kokkos r2SCAN matches Libxc 497/498 across all spin and
     REQUIRE(vt[0] == Catch::Approx(fd_vt0).margin(1.0e-10));
 }
 
-TEST_CASE("r2SCAN with an empty spin channel has no spurious exchange potentials (P6)",
+TEST_CASE("r2SCAN with an empty spin channel has no spurious exchange potentials (R-P6)",
           "[xc][libxc][r2scan]") {
     // Fully polarised points (n_dn = sigma_dd = tau_dn = 0), as in the tail of an H atom.
     const std::size_t n_pts = 3;
@@ -363,7 +363,7 @@ TEST_CASE("r2SCAN with an empty spin channel has no spurious exchange potentials
     }
 }
 
-TEST_CASE("Libxc hybrids, Laplacian meta-GGAs and VV10 functionals are rejected (P11)",
+TEST_CASE("Libxc hybrids, Laplacian meta-GGAs and VV10 functionals are rejected (R-P11)",
           "[xc][libxc]") {
     SCFConfig cfg;
     cfg.xc_functional = XCFunctional::LibxcCustom;

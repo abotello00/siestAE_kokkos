@@ -262,7 +262,7 @@ ForceStressResult compute_variational_forces_and_stress(
     // tau_grad (the ZORA kinetic weight) enters only the free-atom field forces and stresses of
     // evaluate_with_forces, not v_eff_loc (v_free_grid + v_h_sym). For scalar ZORA it is computed
     // here; with spin-orbit it comes from the orbital pass (orb_fs) below, after which the Hartree
-    // forces are evaluated a second time with it (OPEN_ISSUES E6).
+    // forces are evaluated a second time with it (OPEN_ISSUES R-E6).
     std::vector<double> tau_grad;
     if (is_zora && !is_soc) {
         tau_grad = grid::compute_tau_grad_on_grid(structure, species, basis, pattern, grid,

@@ -297,7 +297,7 @@ SpaceGroupData make_trivial_p1(const core::Structure& structure, const core::SCF
     sg.is_magnetic = false;
     // k <-> -k folding is exact for collinear spin (H_s(-k) = H_s(k)^*). For spinors it assumes
     // time reversal is a symmetry of the state, which a run without symmetry must not impose
-    // (OPEN_ISSUES P1).
+    // (OPEN_ISSUES R-P1).
     sg.has_time_reversal_k = (config.nspin <= 2);
     sg.n_atoms = n_at;
     sg.n_irred_atoms = n_at;

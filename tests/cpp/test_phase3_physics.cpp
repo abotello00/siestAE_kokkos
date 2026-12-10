@@ -669,7 +669,7 @@ TEST_CASE("ZORA-SOC basis with j = 1/2 radial functions reproduces the Pb 6p and
     REQUIRE(std::abs(p_split - p_ref) <= 0.05 * p_ref);
 }
 
-TEST_CASE("Spinor density matrix of k/-k folded meshes adds the Kramers partner (P1)",
+TEST_CASE("Spinor density matrix of k/-k folded meshes adds the Kramers partner (R-P1)",
           "[phase3][zora_soc][kpoints]") {
     // Zincblende GaAs (no inversion centre) with ZORA-SOC on a full 3x3x3 Gamma-centred mesh:
     // the Hamiltonian of a paramagnetic density is time-reversal invariant, so folding k and -k

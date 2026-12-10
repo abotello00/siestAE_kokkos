@@ -225,7 +225,7 @@ TEST_CASE("j-resolved free-atom ZORA spin-orbit splittings match NIST fully rela
 }
 
 TEST_CASE("Core/valence partition: Pd keeps an empty 5s and gets 5p polarization; Ce-Lu 4f is "
-          "valence (P5)",
+          "valence (R-P5)",
           "[species][basis]") {
     auto valence = [](int z) {
         std::vector<std::array<double, 3>> v; // (n, l, occ)

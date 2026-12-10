@@ -41,7 +41,7 @@ std::pair<int, int> resolve_libxc_ids(const core::SCFConfig& config) {
 }
 
 #if SIESTA_KOKKOS_HAS_LIBXC
-/// Reject Libxc functionals this engine would evaluate incompletely (OPEN_ISSUES P11): hybrids
+/// Reject Libxc functionals this engine would evaluate incompletely (OPEN_ISSUES R-P11): hybrids
 /// (no exact exchange here; only their semi-local part would be applied), functionals that need
 /// the density Laplacian (not provided) and VV10 functionals (no non-local correlation). Ends
 /// \p func before throwing.

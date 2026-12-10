@@ -1398,7 +1398,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
             const auto ph_k = bloch_phases(pk.k_frac, shifts_);
             // With k and -k folded (time reversal), the weight wk also covers -k, whose density is
             // the Kramers partner J G(k)^* J^T (J = i sigma_y): uu <- dd^*, dd <- uu^*,
-            // ud <- -du^*, with the Bloch phase of -k (OPEN_ISSUES P1). Then
+            // ud <- -du^*, with the Bloch phase of -k (OPEN_ISSUES R-P1). Then
             // D(T) = (ph G + conj(ph G_partner)) / 2 per block.
             const bool tr_pair = tr_folded_;
             auto fold = [tr_pair](std::complex<double> own,

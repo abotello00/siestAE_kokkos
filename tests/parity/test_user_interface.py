@@ -115,13 +115,13 @@ def test_settings_validation() -> None:
         sk.Settings(spin="spin-orbit", relativity="zora")
     assert sk.Settings(spin="spin-orbit").relativistic_mode == "zora_soc"
     assert sk.Settings(relativity="none").relativistic_mode == "non_relativistic"
-    with pytest.raises(ValueError):  # case-insensitive (U5)
+    with pytest.raises(ValueError):  # case-insensitive (R-U5)
         sk.Settings(relativity="ZORA-SOC")
     assert sk.Settings(spin="spin-orbit", relativity="ZORA-SOC").relativistic_mode == "zora_soc"
 
 
 def test_mixed_periodicity_rejected() -> None:
-    """Slabs and wires (mixed pbc) are rejected: the Ewald sum is three-dimensional (P4)."""
+    """Slabs and wires (mixed pbc) are rejected: the Ewald sum is three-dimensional (R-P4)."""
     with pytest.raises(ValueError):
         sk.Structure(["Si"], [[0.0, 0.0, 0.0]], np.eye(3) * 5.0, (True, True, False))
     assert sk.Structure(["Si"], [[0.0, 0.0, 0.0]], np.eye(3) * 5.0, (True, True, True)).is_periodic
@@ -306,7 +306,7 @@ def _synthetic_results(eig_ha: list[list[list[float]]], ef_ha: float, n_el: floa
 
 
 def test_band_edges_and_gamma_only_metal() -> None:
-    """Gamma-only metals are not insulators; a missing band edge is nan (U2)."""
+    """Gamma-only metals are not insulators; a missing band edge is nan (R-U2)."""
     # Three-fold level at E_F holding 1 of 6 electrons: same count at the only k-point, wrong electron count.
     metal = _synthetic_results([[[-0.5, 0.1, 0.1, 0.1, 0.4]]], 0.1, 3.0)
     assert not metal.is_insulator()
