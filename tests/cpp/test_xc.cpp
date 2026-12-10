@@ -362,3 +362,23 @@ TEST_CASE("r2SCAN with an empty spin channel has no spurious exchange potentials
         REQUIRE(std::abs(vs_dd) <= 1.5 * std::abs(vs_dd_ref) + 1.0e-3);
     }
 }
+
+TEST_CASE("Libxc hybrids, Laplacian meta-GGAs and VV10 functionals are rejected (P11)",
+          "[xc][libxc]") {
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::LibxcCustom;
+    cfg.libxc_x_id = 106; // GGA_X_B88: accepted
+    cfg.libxc_c_id = 131; // GGA_C_LYP
+    REQUIRE_FALSE(is_mgga_functional(cfg));
+    cfg.libxc_x_id = 402; // HYB_GGA_XC_B3LYP
+    cfg.libxc_c_id = 0;
+    REQUIRE_THROWS_AS(is_mgga_functional(cfg), std::invalid_argument);
+    cfg.libxc_x_id = 206; // MGGA_X_BR89 needs the Laplacian
+    REQUIRE_THROWS_AS(is_mgga_functional(cfg), std::invalid_argument);
+    LibxcEvaluator libxc_eval;
+    const std::vector<double> rho = {0.1, 0.1};
+    const std::vector<double> sigma = {0.01, 0.01, 0.01};
+    cfg.libxc_x_id = 402;
+    cfg.nspin = 1;
+    REQUIRE_THROWS_AS(libxc_eval.evaluate_pointwise(rho, sigma, {}, cfg), std::invalid_argument);
+}

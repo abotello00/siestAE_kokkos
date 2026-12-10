@@ -8,6 +8,7 @@
 #include "siesta_kokkos/xc/kokkos_xc.hpp"
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,38 @@ std::pair<int, int> resolve_libxc_ids(const core::SCFConfig& config) {
     }
     return {101, 130};
 }
+
+#if SIESTA_KOKKOS_HAS_LIBXC
+/// Reject Libxc functionals this engine would evaluate incompletely (OPEN_ISSUES P11): hybrids
+/// (no exact exchange here; only their semi-local part would be applied), functionals that need
+/// the density Laplacian (not provided) and VV10 functionals (no non-local correlation). Ends
+/// \p func before throwing.
+void reject_unsupported_libxc(xc_func_type& func, int fid) {
+    const char* why = nullptr;
+#if XC_MAJOR_VERSION >= 5
+    if (xc_hyb_type(&func) != XC_HYB_NONE) {
+        why = "is a hybrid (exact exchange is not implemented)";
+    }
+#else
+    const int family = func.info->family;
+    if (family == XC_FAMILY_HYB_GGA || family == XC_FAMILY_HYB_MGGA) {
+        why = "is a hybrid (exact exchange is not implemented)";
+    }
+#endif
+    if (why == nullptr && (func.info->flags & XC_FLAGS_NEEDS_LAPLACIAN) != 0) {
+        why = "needs the density Laplacian (not implemented)";
+    }
+#ifdef XC_FLAGS_VV10
+    if (why == nullptr && (func.info->flags & XC_FLAGS_VV10) != 0) {
+        why = "has VV10 non-local correlation (not implemented)";
+    }
+#endif
+    if (why != nullptr) {
+        xc_func_end(&func);
+        throw std::invalid_argument("Libxc functional " + std::to_string(fid) + " " + why + ".");
+    }
+}
+#endif
 
 } // namespace
 
@@ -118,6 +151,7 @@ core::XCPointwiseResult LibxcEvaluator::evaluate_pointwise(const std::vector<dou
         if (xc_func_init(&func, fid, spin_mode) != 0) {
             throw std::runtime_error("xc_func_init failed for Libxc functional ID.");
         }
+        reject_unsupported_libxc(func, fid);
         std::fill(eps.begin(), eps.end(), 0.0);
         std::fill(vr_tmp.begin(), vr_tmp.end(), 0.0);
         std::fill(vs_tmp.begin(), vs_tmp.end(), 0.0);
@@ -200,6 +234,7 @@ bool is_mgga_functional(const core::SCFConfig& config) {
         if (xc_func_init(&func, fid, XC_UNPOLARIZED) != 0) {
             throw std::runtime_error("xc_func_init failed for Libxc functional ID.");
         }
+        reject_unsupported_libxc(func, fid);
         const int family = func.info->family;
         xc_func_end(&func);
         bool mgga = (family == XC_FAMILY_MGGA);

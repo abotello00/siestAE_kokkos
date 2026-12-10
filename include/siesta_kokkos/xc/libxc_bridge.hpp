@@ -139,6 +139,8 @@ public:
  *
  * @par Invariants
  * - Throws \c std::runtime_error if \c LibxcCustom is selected without Libxc support.
+ * - Throws \c std::invalid_argument for Libxc hybrids, Laplacian meta-GGAs and VV10 functionals,
+ *   which this engine would evaluate incompletely (OPEN_ISSUES P11).
  *
  * @par SIESTA/AE Mapping
  * Replaces \c jsiesta \c resolve_xc_spec().is_mgga.
