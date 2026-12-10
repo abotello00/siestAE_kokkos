@@ -81,8 +81,8 @@ struct GridDensityResult {
     std::vector<double> grad_rho_nc;
     /// Non-collinear 4-component kinetic density when requested (length `4 * n_pts`).
     std::vector<double> tau_nc;
-    /// Frozen local spin-frame unit axis `(u_x, u_y, u_z)` (length `3 * n_pts` for `nspin in
-    /// {4, 8}`).
+    /// Local spin-frame unit axis `(u_x, u_y, u_z)` (zero where masked; length `3 * n_pts` for
+    /// `nspin in {4, 8}`).
     std::vector<double> spin_axis;
     /// Integrated total electrons \f$\sum_p w_p (\rho_{\uparrow,p} + \rho_{\downarrow,p})\f$.
     double total_electrons = 0.0;
@@ -406,6 +406,33 @@ compute_density_on_grid(const core::Structure& structure,
                         const core::SparsePattern& pattern, const BeckeGrid& grid,
                         const std::vector<double>& dm_sparse, int nspin = 1,
                         const GridEvalContext* ctx = nullptr, bool compute_tau = false);
+
+/**
+ * @brief Transverse exchange-correlation field of non-collinear GGA and meta-GGA at one point.
+ *
+ * @par Theory
+ * In the local spin frame of \c compute_density_on_grid the functional depends on the
+ * magnetisation \f$\mathbf{m}\f$ through \f$|\mathbf{m}|\f$, \f$g_d = \hat{\mathbf{u}}\cdot
+ * \partial_d\mathbf{m}\f$ and \f$\tau_m = \hat{\mathbf{u}}\cdot\boldsymbol{\tau}_m\f$ with
+ * \f$\hat{\mathbf{u}} = \mathbf{m}/|\mathbf{m}|\f$. Holding \f$\hat{\mathbf{u}}\f$ fixed gives the
+ * longitudinal potential; the variation \f$\delta\hat{\mathbf{u}} = (\delta\mathbf{m} -
+ * \hat{\mathbf{u}}(\hat{\mathbf{u}}\cdot\delta\mathbf{m}))/|\mathbf{m}|\f$ adds the local field
+ * \f[ B_k = \frac{1}{|\mathbf{m}|}\Big[\sum_d a_d\,(\partial_d m_k - \hat u_k g_d) +
+ * b\,(\tau_{m,k} - \hat u_k \tau_m)\Big],\f]
+ * \f$a_d = \partial e_{xc}/\partial g_d\f$, \f$b = \partial e_{xc}/\partial\tau_m\f$, which is
+ * perpendicular to \f$\hat{\mathbf{u}}\f$ and vanishes for collinear magnetisation (OPEN_ISSUES
+ * R-P7). With it the potential is the exact derivative of the energy.
+ *
+ * @param dens Non-collinear density (\c rho_nc, \c grad_rho_nc, \c spin_axis; \c tau_nc for
+ * meta-GGA) of \c compute_density_on_grid.
+ * @param v_sigma \f$\partial e_{xc}/\partial\sigma_{ss'}\f$ in the local frame (`3 * n_pts`).
+ * @param v_tau \f$\partial e_{xc}/\partial\tau_s\f$ in the local frame (`2 * n_pts`, or empty).
+ * @param p Grid point.
+ * @return \f$(B_x, B_y, B_z)\f$, to be added like \f$v_B\hat{\mathbf{u}}\f$ to the spin channels.
+ */
+[[nodiscard]] std::array<double, 3>
+noncollinear_transverse_xc_field(const GridDensityResult& dens, const std::vector<double>& v_sigma,
+                                 const std::vector<double>& v_tau, std::size_t p);
 
 /**
  * @brief Assemble sparse Hamiltonian grid potential matrix \f$V_{\text{grid}}\f$ via BLAS-3 GEMMs.

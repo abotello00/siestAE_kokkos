@@ -752,3 +752,53 @@ TEST_CASE("Spinor density matrix of k/-k folded meshes adds the Kramers partner 
     REQUIRE(d_plain > 1.0e-6);
     REQUIRE(std::abs(with_partner.band_energy_ha - full.band_energy_ha) <= 1.0e-10);
 }
+
+TEST_CASE("Non-collinear GGA forces include the transverse XC field (R-P7)",
+          "[phase3][noncollinear][scf_fd]") {
+    // Cr3 triangle with ~120 degree moments: the gradient of the local spin axis is large, and
+    // without the transverse field B = a.grad(u) the force was off by 7.2e-4 Ha/Bohr.
+    const double d = 4.6;
+    const double s3 = std::sqrt(3.0);
+    auto make = [&](double dx) {
+        core::Structure st;
+        st.pbc = {false, false, false};
+        st.cell = {26.0, 0.0, 0.0, 0.0, 26.0, 0.0, 0.0, 0.0, 26.0};
+        st.positions = {
+            {6.0, 6.0, 6.0}, {6.0 + d + dx, 6.3, 6.0}, {6.0 + 0.5 * d, 6.0 + 0.5 * s3 * d, 6.0}};
+        st.species_indices = {0, 0, 0};
+        st.atomic_numbers = {24, 24, 24};
+        st.species_labels = {"Cr"};
+        for (int i = 0; i < 3; ++i) {
+            const double t = 2.0 * core::kPi * static_cast<double>(i) / 3.0;
+            st.initial_moments.push_back({3.0 * std::cos(t), 3.0 * std::sin(t), 0.0});
+        }
+        return st;
+    };
+    core::SCFConfig cfg;
+    cfg.nspin = 4;
+    cfg.xc_functional = core::XCFunctional::GgaPbe;
+    cfg.relativistic_mode = core::RelativisticMode::NonRelativistic;
+    cfg.grid_tier = core::GridTier::Light;
+    cfg.electronic_temperature_k = 1000.0;
+    cfg.enable_symmetry = false;
+    cfg.max_scf_iter = 120;
+    cfg.dm_tol = 5.0e-6;
+    cfg.h_tol = 5.0e-6;
+    scf::SCFRunOptions opts;
+    opts.basis_options.tier = species::BasisTier::SZ;
+    const scf::SCFDriver driver;
+    const scf::SCFRunResult base = driver.run(make(0.0), cfg, opts);
+    REQUIRE(base.state.outcome == core::SCFOutcome::Converged);
+    // Non-collinear: the in-plane moments of atoms 1 and 2 are far from atom 0's axis.
+    const auto& m = base.observables.magnetic_moments;
+    REQUIRE(m.size() == 3);
+    REQUIRE(m[0][0] * m[1][0] + m[0][1] * m[1][1] < 0.0);
+    scf::SCFRunOptions fd_opts = opts;
+    fd_opts.compute_forces_stress = false;
+    const double h = 5.0e-3;
+    auto energy = [&](double dx) {
+        return driver.run(make(dx), cfg, fd_opts).observables.final_post_scf_free_e;
+    };
+    const double fd = -(energy(h) - energy(-h)) / (2.0 * h);
+    REQUIRE(std::abs(base.observables.forces[1][0] - fd) <= 1.0e-5);
+}

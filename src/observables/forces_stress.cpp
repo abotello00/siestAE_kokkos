@@ -210,6 +210,13 @@ ForceStressResult compute_variational_forces_and_stress(
             v_xc_loc[1 * n_pts + p] = v0 - vb * uz;
             v_xc_loc[2 * n_pts + p] = vb * ux;
             v_xc_loc[3 * n_pts + p] = -vb * uy;
+            // Transverse field from the rotation of the local frame (OPEN_ISSUES R-P7).
+            const auto bt =
+                grid::noncollinear_transverse_xc_field(dens, xcres.v_sigma, xcres.v_tau, p);
+            v_xc_loc[0 * n_pts + p] += bt[2];
+            v_xc_loc[1 * n_pts + p] -= bt[2];
+            v_xc_loc[2 * n_pts + p] += bt[0];
+            v_xc_loc[3 * n_pts + p] -= bt[1];
             const double v_uu = xcres.v_sigma[0 * n_pts + p];
             const double v_ud = xcres.v_sigma[1 * n_pts + p];
             const double v_dd = xcres.v_sigma[2 * n_pts + p];

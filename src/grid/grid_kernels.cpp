@@ -901,7 +901,8 @@ GridDensityResult compute_density_on_grid(const core::Structure& structure,
                         out.sigma[2 * n_pts + gp] = gxd * gxd + gyd * gyd + gzd * gzd;
                     }
                 } else if (is_nc) {
-                    // D-011 local spin-frame rotation with frozen spin axis and vacuum masking
+                    // D-011 local spin frame with vacuum masking; the potential adds the transverse
+                    // field of the rotating axis (noncollinear_transverse_xc_field, R-P7)
                     for (std::size_t p = 0; p < np_u; ++p) {
                         const std::size_t gp = static_cast<std::size_t>(p_beg) + p;
                         const double ruu = out.rho_nc[0 * n_pts + gp];
@@ -970,6 +971,56 @@ GridDensityResult compute_density_on_grid(const core::Structure& structure,
     }
     out.total_electrons = ne_tot;
     return out;
+}
+
+std::array<double, 3> noncollinear_transverse_xc_field(const GridDensityResult& dens,
+                                                       const std::vector<double>& v_sigma,
+                                                       const std::vector<double>& v_tau,
+                                                       std::size_t p) {
+    std::array<double, 3> b{0.0, 0.0, 0.0};
+    const std::size_t n_pts = dens.rho.size() / 2;
+    const double u[3] = {dens.spin_axis[0 * n_pts + p], dens.spin_axis[1 * n_pts + p],
+                         dens.spin_axis[2 * n_pts + p]};
+    if (u[0] == 0.0 && u[1] == 0.0 && u[2] == 0.0) {
+        return b; // vacuum or zero magnetisation: no local frame (mask of the density routine)
+    }
+    const double ruu = dens.rho_nc[0 * n_pts + p];
+    const double rdd = dens.rho_nc[1 * n_pts + p];
+    const double mx = 2.0 * dens.rho_nc[2 * n_pts + p];
+    const double my = -2.0 * dens.rho_nc[3 * n_pts + p];
+    const double mz = ruu - rdd;
+    const double inv_m = 1.0 / std::sqrt(mx * mx + my * my + mz * mz);
+    const double v_uu = v_sigma[0 * n_pts + p];
+    const double v_ud = v_sigma[1 * n_pts + p];
+    const double v_dd = v_sigma[2 * n_pts + p];
+    for (std::size_t d = 0; d < 3; ++d) {
+        const double g0 = dens.grad_rho_nc[(0 * 3 + d) * n_pts + p];
+        const double g1 = dens.grad_rho_nc[(1 * 3 + d) * n_pts + p];
+        const double g2 = dens.grad_rho_nc[(2 * 3 + d) * n_pts + p];
+        const double g3 = dens.grad_rho_nc[(3 * 3 + d) * n_pts + p];
+        const double dm[3] = {2.0 * g2, -2.0 * g3, g0 - g1};
+        const double g_pol = u[0] * dm[0] + u[1] * dm[1] + u[2] * dm[2];
+        const double gp = dens.grad_rho[(0 * 3 + d) * n_pts + p];
+        const double gm = dens.grad_rho[(1 * 3 + d) * n_pts + p];
+        // a_d = de/dg_d with g_{+-} = (grad n +- g_d) / 2
+        const double a_d = 0.5 * ((2.0 * v_uu * gp + v_ud * gm) - (2.0 * v_dd * gm + v_ud * gp));
+        for (int k = 0; k < 3; ++k) {
+            b[static_cast<std::size_t>(k)] += a_d * (dm[k] - u[k] * g_pol) * inv_m;
+        }
+    }
+    if (!v_tau.empty() && !dens.tau_nc.empty()) {
+        const double t0 = dens.tau_nc[0 * n_pts + p];
+        const double t1 = dens.tau_nc[1 * n_pts + p];
+        const double tm[3] = {2.0 * dens.tau_nc[2 * n_pts + p], -2.0 * dens.tau_nc[3 * n_pts + p],
+                              t0 - t1};
+        const double t_pol = u[0] * tm[0] + u[1] * tm[1] + u[2] * tm[2];
+        const double b_t =
+            0.5 * (v_tau[p] - v_tau[n_pts + p]); // de/dtau_m, tau_{+-} = (t +- tau_m)/2
+        for (int k = 0; k < 3; ++k) {
+            b[static_cast<std::size_t>(k)] += b_t * (tm[k] - u[k] * t_pol) * inv_m;
+        }
+    }
+    return b;
 }
 
 namespace {

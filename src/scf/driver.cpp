@@ -126,6 +126,13 @@ void build_xc_potentials(int nspin, std::size_t n_pts, const grid::GridDensityRe
             v_xc_loc[1 * n_pts + p] = v0 - vb * uz;
             v_xc_loc[2 * n_pts + p] = vb * ux;
             v_xc_loc[3 * n_pts + p] = -vb * uy;
+            // Transverse field from the rotation of the local frame (OPEN_ISSUES R-P7).
+            const auto bt =
+                grid::noncollinear_transverse_xc_field(dens, xc_res.v_sigma, xc_res.v_tau, p);
+            v_xc_loc[0 * n_pts + p] += bt[2];
+            v_xc_loc[1 * n_pts + p] -= bt[2];
+            v_xc_loc[2 * n_pts + p] += bt[0];
+            v_xc_loc[3 * n_pts + p] -= bt[1];
 
             const double v_uu = xc_res.v_sigma[0 * n_pts + p];
             const double v_ud = xc_res.v_sigma[1 * n_pts + p];
