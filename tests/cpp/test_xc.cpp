@@ -321,3 +321,44 @@ TEST_CASE("Device-native Kokkos r2SCAN matches Libxc 497/498 across all spin and
     eval_mgga_xc_point(XCFunctional::MggaR2Scan, 2, ru, rd, suu, sud, sdd, tu, td, &e0, vr, vs, vt);
     REQUIRE(vt[0] == Catch::Approx(fd_vt0).margin(1.0e-10));
 }
+
+TEST_CASE("r2SCAN with an empty spin channel has no spurious exchange potentials (P6)",
+          "[xc][libxc][r2scan]") {
+    // Fully polarised points (n_dn = sigma_dd = tau_dn = 0), as in the tail of an H atom.
+    const std::size_t n_pts = 3;
+    const std::array<double, 3> ru = {0.02, 0.25, 1.5};
+    const std::array<double, 3> su = {0.001, 0.03, 0.8};
+    const std::array<double, 3> tu = {0.01, 0.2, 2.5}; // tau >= tau_W = sigma / (8 n)
+    std::vector<double> rho(2 * n_pts, 0.0);
+    std::vector<double> sigma(3 * n_pts, 0.0);
+    std::vector<double> tau(2 * n_pts, 0.0);
+    for (std::size_t p = 0; p < n_pts; ++p) {
+        rho[p] = ru[p];
+        sigma[p] = su[p];
+        tau[p] = tu[p];
+    }
+    SCFConfig cfg;
+    cfg.nspin = 2;
+    cfg.xc_functional = XCFunctional::MggaR2Scan;
+    LibxcEvaluator libxc_eval;
+    XCFunctionalDispatcher kokkos_eval;
+    const auto ref = libxc_eval.evaluate_pointwise(rho, sigma, tau, cfg);
+    const auto got = kokkos_eval.evaluate_pointwise(rho, sigma, tau, cfg);
+    for (std::size_t p = 0; p < n_pts; ++p) {
+        const double vt_dn = got.v_tau[n_pts + p];
+        const double vs_dd = got.v_sigma[2 * n_pts + p];
+        const double vt_dn_ref = ref.v_tau[n_pts + p];
+        const double vs_dd_ref = ref.v_sigma[2 * n_pts + p];
+        CAPTURE(p, got.exc_density[p], ref.exc_density[p], got.v_rho[p], ref.v_rho[p], vt_dn,
+                vt_dn_ref, vs_dd, vs_dd_ref);
+        REQUIRE(std::abs(got.exc_density[p] - ref.exc_density[p]) <=
+                1.0e-8 * std::abs(ref.exc_density[p]));
+        REQUIRE(std::abs(got.v_rho[p] - ref.v_rho[p]) <= 1.0e-6 * std::abs(ref.v_rho[p]));
+        REQUIRE(std::abs(got.v_tau[p] - ref.v_tau[p]) <= 1.0e-6 * std::abs(ref.v_tau[p]));
+        REQUIRE(std::abs(got.v_sigma[p] - ref.v_sigma[p]) <= 1.0e-6 * std::abs(ref.v_sigma[p]));
+        // Empty channel: no exchange term (before the fix v_tau 3.1e3, v_sigma -3.9e17); what is
+        // left is correlation, within ~10 % of Libxc (whose zeta -> 1 threshold differs).
+        REQUIRE(std::abs(vt_dn) <= 1.5 * std::abs(vt_dn_ref) + 1.0e-3);
+        REQUIRE(std::abs(vs_dd) <= 1.5 * std::abs(vs_dd_ref) + 1.0e-3);
+    }
+}
