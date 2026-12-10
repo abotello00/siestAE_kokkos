@@ -47,16 +47,20 @@ std::pair<int, int> resolve_libxc_ids(const core::SCFConfig& config) {
 /// \p func before throwing.
 void reject_unsupported_libxc(xc_func_type& func, int fid) {
     const char* why = nullptr;
-#if XC_MAJOR_VERSION >= 5
-    if (xc_hyb_type(&func) != XC_HYB_NONE) {
-        why = "is a hybrid (exact exchange is not implemented)";
-    }
+    // Libxc 5 to 7.0 report the hybrid type (xc_hyb_type, XC_HYB_NONE); 7.1 dropped it and keeps
+    // the exact-exchange fractions cam_alpha (global, long range) and cam_beta (short range, as in
+    // HSE) in xc_func_type; before 5 hybrids are their own families.
+#if defined(XC_HYB_NONE)
+    const bool hybrid = (xc_hyb_type(&func) != XC_HYB_NONE);
+#elif XC_MAJOR_VERSION >= 7
+    const bool hybrid = (func.cam_alpha != 0.0 || func.cam_beta != 0.0);
 #else
     const int family = func.info->family;
-    if (family == XC_FAMILY_HYB_GGA || family == XC_FAMILY_HYB_MGGA) {
+    const bool hybrid = (family == XC_FAMILY_HYB_GGA || family == XC_FAMILY_HYB_MGGA);
+#endif
+    if (hybrid) {
         why = "is a hybrid (exact exchange is not implemented)";
     }
-#endif
     if (why == nullptr && (func.info->flags & XC_FLAGS_NEEDS_LAPLACIAN) != 0) {
         why = "needs the density Laplacian (not implemented)";
     }

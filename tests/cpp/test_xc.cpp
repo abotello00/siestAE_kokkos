@@ -373,6 +373,8 @@ TEST_CASE("Libxc hybrids, Laplacian meta-GGAs and VV10 functionals are rejected 
     cfg.libxc_x_id = 402; // HYB_GGA_XC_B3LYP
     cfg.libxc_c_id = 0;
     REQUIRE_THROWS_AS(is_mgga_functional(cfg), std::invalid_argument);
+    cfg.libxc_x_id = 428; // HYB_GGA_XC_HSE06: short-range exact exchange only (cam_beta)
+    REQUIRE_THROWS_AS(is_mgga_functional(cfg), std::invalid_argument);
     cfg.libxc_x_id = 206; // MGGA_X_BR89 needs the Laplacian
     REQUIRE_THROWS_AS(is_mgga_functional(cfg), std::invalid_argument);
     LibxcEvaluator libxc_eval;
