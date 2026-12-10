@@ -292,3 +292,33 @@ def test_dispersion_settings_and_fdf() -> None:
     assert sk.read_fdf_text(SI_FDF + "DFTD3 true\n").calculation.settings.dispersion == "d3"
     with pytest.raises(ValueError):
         sk.Settings(dispersion="d4")
+
+
+def _synthetic_results(eig_ha: list[list[list[float]]], ef_ha: float, n_el: float, frozen: int = 0) -> sk.Results:
+    raw = {
+        "energy_components": {"e_total": -1.0}, "outcome": "converged", "final_post_scf_free_e": -1.0,
+        "harris_energy": -1.0, "forces": [[0.0, 0.0, 0.0]], "stress": [0.0] * 9, "mulliken_charges": [0.0],
+        "magnetic_moments": [[0.0, 0.0, 0.0]], "fermi_energy_ha": ef_ha, "eigenvalues_ha": eig_ha,
+        "kweights": [1.0 / len(eig_ha[0])] * len(eig_ha[0]), "n_electrons": n_el, "nspin": 1,
+        "n_frozen_core_orbitals": frozen,
+    }
+    return sk.Results(raw, sk.Structure(["Al"], [[0.0, 0.0, 0.0]], np.eye(3) * 3.0, (True, True, True)))
+
+
+def test_band_edges_and_gamma_only_metal() -> None:
+    """Gamma-only metals are not insulators; a missing band edge is nan (U2)."""
+    # Three-fold level at E_F holding 1 of 6 electrons: same count at the only k-point, wrong electron count.
+    metal = _synthetic_results([[[-0.5, 0.1, 0.1, 0.1, 0.4]]], 0.1, 3.0)
+    assert not metal.is_insulator()
+    assert metal.band_gap() == 0.0
+    ins = _synthetic_results([[[-0.5, 0.2, 0.4], [-0.4, 0.25, 0.5]]], 0.0, 2.0)
+    assert ins.is_insulator()
+    assert ins.band_gap() == pytest.approx((0.2 + 0.4) * HARTREE_EV)
+    # Frozen core orbitals are not in the eigenvalues but hold electrons.
+    assert _synthetic_results([[[-0.5, 0.2]]], 0.0, 4.0, frozen=1).is_insulator()
+    # Minimal basis with every band occupied: no LUMO.
+    full = _synthetic_results([[[-0.5, -0.3]]], 0.0, 4.0)
+    vbm, cbm = full.band_edges()
+    assert vbm == pytest.approx(-0.3 * HARTREE_EV)
+    assert np.isnan(cbm)
+    assert np.isnan(full.band_gap())

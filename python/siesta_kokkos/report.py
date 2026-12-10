@@ -139,7 +139,10 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
             w(f"  {'metallic':14s} bands cross the Fermi level")
     elif res.eigenvalues_ev.size:
         vbm, cbm = res.band_edges()
-        w(f"  {'HOMO / LUMO':14s} {vbm:12.4f} {cbm:10.4f}   gap {cbm - vbm:.4f} eV")
+        if np.isfinite(cbm - vbm):
+            w(f"  {'HOMO / LUMO':14s} {vbm:12.4f} {cbm:10.4f}   gap {cbm - vbm:.4f} eV")
+        else:
+            w(f"  {'HOMO / LUMO':14s} {vbm:12.4f} {cbm:10.4f}   (no level on one side of the Fermi energy)")
     if s.forces:
         w("")
         w("Forces (eV/Ang):")

@@ -246,28 +246,45 @@ class Results:
                 f"P={self.pressure_gpa:.3f} GPa)")
 
     def band_edges(self) -> tuple[float, float]:
-        """Highest occupied and lowest unoccupied eigenvalue over all k-points (eV), from the Fermi level."""
+        """Highest occupied and lowest unoccupied eigenvalue over all k-points (eV), from the Fermi level.
+
+        An edge with no eigenvalue on its side of the Fermi level (all bands occupied, as in a minimal basis, or
+        none) is ``nan``.
+        """
         e = self.eigenvalues_ev
         if e.size == 0:
             raise ValueError("no eigenvalues in these results")
         occ = e[e <= self.fermi_level_ev]
         emp = e[e > self.fermi_level_ev]
-        return float(occ.max()), float(emp.min())
+        return (float(occ.max()) if occ.size else float("nan"),
+                float(emp.min()) if emp.size else float("nan"))
 
     def is_insulator(self) -> bool:
-        """True if every spin block has the same number of bands below the Fermi level at every k-point."""
+        """True if the bands below the Fermi level hold all the electrons, with the same count at every k-point.
+
+        A partially filled (for example degenerate) level at the Fermi energy makes the count differ from the
+        electron number, so a metal sampled at Gamma only is not taken for an insulator. Frozen-core orbitals,
+        absent from the eigenvalues, are added back.
+        """
         e = self.eigenvalues_ev
         if e.size == 0:
             raise ValueError("no eigenvalues in these results")
         counts = (e <= self.fermi_level_ev).sum(axis=2)
-        return bool(np.all(counts == counts[:, :1]))
+        if not np.all(counts == counts[:, :1]):
+            return False
+        if self.n_electrons <= 0.0:  # older results without the electron count
+            return True
+        g = 2.0 if self.nspin == 1 else 1.0
+        per_block_frozen = int(self.raw.get("n_frozen_core_orbitals", 0)) * (2 if self.nspin in (4, 8) else 1)
+        n_occ = g * float((counts[:, 0] + per_block_frozen).sum())
+        return abs(n_occ - self.n_electrons) < 1.0e-6
 
     def band_gap(self) -> float:
-        """Band gap in eV on the SCF k-mesh; 0 for a metal (bands crossing the Fermi level)."""
+        """Band gap in eV on the SCF k-mesh; 0 for a metal, ``nan`` if no unoccupied band was computed."""
         if not self.is_insulator():
             return 0.0
         vbm, cbm = self.band_edges()
-        return max(0.0, cbm - vbm)
+        return max(0.0, cbm - vbm) if np.isfinite(cbm - vbm) else float("nan")
 
     def dos(self, energies_ev: Sequence[float] | FloatArray, sigma_ev: float = 0.1) -> FloatArray:
         """Gaussian-broadened density of states per cell and eV, summed over spin, on ``energies_ev``.
