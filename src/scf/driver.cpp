@@ -728,6 +728,10 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     std::vector<SCFIterationRecord> history;
     history.reserve(static_cast<std::size_t>(std::max(0, eff_cfg.max_scf_iter)));
+    // H[D_out] of the last iteration. Nothing changes sol after it is built (the mixer updates
+    // h_in or dm_in), so it is the post-SCF evaluation of D-007 and is not rebuilt (R-E6).
+    KSBuildOutput last_ks_out;
+    bool have_ks_out = false;
     for (int iter = 0; iter < eff_cfg.max_scf_iter; ++iter) {
         if (eff_cfg.mixing_mode == core::MixingMode::DensityMatrix && iter > 0) {
             const KSBuildOutput ks_in = evaluate_ks_from_dm(dm_in, 0.0, sol.entropy_ha, true);
@@ -737,8 +741,9 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
             sol = solve_sym_dm(h_in, ctrl.active_temperature_k, true);
         }
 
-        const KSBuildOutput ks_out =
-            evaluate_ks_from_dm(sol.dm_sparse, sol.band_energy_ha, sol.entropy_ha, true);
+        last_ks_out = evaluate_ks_from_dm(sol.dm_sparse, sol.band_energy_ha, sol.entropy_ha, true);
+        have_ks_out = true;
+        const KSBuildOutput& ks_out = last_ks_out;
 
         const double d_max = (iter == 0) ? 1.0
                                          : ((eff_cfg.mixing_mode == core::MixingMode::DensityMatrix)
@@ -797,10 +802,12 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         ctrl.outcome = core::SCFOutcome::IterationCapExhausted;
     }
 
-    // Mandatory fresh non-mixed post-SCF evaluation directly from converged DM_out (D-007)
+    // Mandatory non-mixed post-SCF evaluation directly from the final DM_out (D-007): the last
+    // iteration's H[D_out] (R-E6), built here only without iterations.
     t0 = Clock::now();
     const KSBuildOutput post_scf =
-        evaluate_ks_from_dm(sol.dm_sparse, sol.band_energy_ha, sol.entropy_ha, false);
+        have_ks_out ? std::move(last_ks_out)
+                    : evaluate_ks_from_dm(sol.dm_sparse, sol.band_energy_ha, sol.entropy_ha, false);
     prof.post_scf_dm_out_s += elapsed_s(t0);
     const double post_free_e = post_scf.energy.e_free;
     const double post_harris = post_free_e +
