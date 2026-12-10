@@ -433,6 +433,58 @@ build_species_impl(const std::string &symbol, int atomic_number,
   for (const auto &sh : atom.shells) {
     max_n = std::max(max_n, sh.n);
   }
+  // ZORA-SOC: j = l - 1/2 radial function of shell (n_qn, l) from the radial
+  // ZORA equation, orthogonalised to the channel's functions chan and appended
+  // as zeta `zeta` (and to chan) when enough of it is left (D-018: the
+  // scalar-relativistic functions shared by p1/2 and p3/2 underestimate 6p
+  // splittings by ~25 %; cf. p1/2 local orbitals in LAPW codes).
+  auto add_j_half = [&](int n_qn, int l, double rc,
+                        std::vector<std::vector<double>> &chan, int zeta) {
+    std::vector<double> v_j(atom.v_eff);
+    for (int i = 0; i < n_pts; ++i) {
+      const auto iu = static_cast<std::size_t>(i);
+      v_j[iu] -=
+          static_cast<double>(l + 1) * v_so_unit[iu]; // <sigma.L> = -(l + 1)
+    }
+    double eps_j = 0.0;
+    auto rad_j = solve_confined_orbital(
+        atom.r, atom.h, v_j, n_qn, l, atom_rel, rc, opts.soft_v0_ha,
+        opts.soft_ri_ratio * rc, &eps_j, &v_zora_coul);
+    apply_smooth_cutoff_taper(atom.r, atom.h, rc, 0.80, rad_j);
+    // Orthonormal copy of the channel's functions, then project them out of
+    // rad_j.
+    std::vector<std::vector<double>> ortho;
+    for (std::vector<double> f : chan) {
+      for (const auto &o : ortho) {
+        const double ov = radial_inner_product(atom.r, atom.h, o, f);
+        for (std::size_t i = 0; i < f.size(); ++i) {
+          f[i] -= ov * o[i];
+        }
+      }
+      const double nf = radial_l2_norm(atom.r, atom.h, f);
+      if (nf > 1.0e-10) {
+        for (double &v : f) {
+          v /= nf;
+        }
+        ortho.push_back(std::move(f));
+      }
+    }
+    for (const auto &o : ortho) {
+      const double ov = radial_inner_product(atom.r, atom.h, o, rad_j);
+      for (std::size_t i = 0; i < rad_j.size(); ++i) {
+        rad_j[i] -= ov * o[i];
+      }
+    }
+    const double resid = radial_l2_norm(atom.r, atom.h, rad_j);
+    if (resid > kMinJResidual) {
+      for (double &v : rad_j) {
+        v /= resid;
+      }
+      sp.valence_orbitals.push_back(make_reduced_table(
+          atom.r, atom.r0, atom.h, n_qn, l, zeta, false, false, rc, rad_j));
+      chan.push_back(std::move(rad_j));
+    }
+  };
   int val_idx = 0;
   for (const auto &sh : atom.shells) {
     if (sh.is_core) {
@@ -531,51 +583,8 @@ build_species_impl(const std::string &symbol, int atomic_number,
     // the radial ZORA equation, orthogonalised to the shell's zetas, restores
     // the missing radial freedom (cf. p1/2 local orbitals in LAPW codes).
     if (soc_basis && sh.l == 1) {
-      std::vector<double> v_j(atom.v_eff);
-      for (int i = 0; i < n_pts; ++i) {
-        const auto iu = static_cast<std::size_t>(i);
-        v_j[iu] -= 2.0 * v_so_unit[iu]; // <sigma.L> = -(l + 1) for j = l - 1/2
-      }
-      double eps_j = 0.0;
-      auto rad_j = solve_confined_orbital(
-          atom.r, atom.h, v_j, sh.n, sh.l, atom_rel, rc_1z, opts.soft_v0_ha,
-          opts.soft_ri_ratio * rc_1z, &eps_j, &v_zora_coul);
-      apply_smooth_cutoff_taper(atom.r, atom.h, rc_1z, 0.80, rad_j);
-      // Orthonormal copy of this shell's zeta functions, then project them out
-      // of rad_j.
-      std::vector<std::vector<double>> ortho;
-      const std::size_t first = sp.valence_orbitals.size() - n_zeta_shell;
-      for (std::size_t k = first; k < sp.valence_orbitals.size(); ++k) {
-        std::vector<double> f = shell_rads[k - first];
-        for (const auto &o : ortho) {
-          const double ov = radial_inner_product(atom.r, atom.h, o, f);
-          for (std::size_t i = 0; i < f.size(); ++i) {
-            f[i] -= ov * o[i];
-          }
-        }
-        const double nf = radial_l2_norm(atom.r, atom.h, f);
-        if (nf > 1.0e-10) {
-          for (double &v : f) {
-            v /= nf;
-          }
-          ortho.push_back(std::move(f));
-        }
-      }
-      for (const auto &o : ortho) {
-        const double ov = radial_inner_product(atom.r, atom.h, o, rad_j);
-        for (std::size_t i = 0; i < rad_j.size(); ++i) {
-          rad_j[i] -= ov * o[i];
-        }
-      }
-      const double resid = radial_l2_norm(atom.r, atom.h, rad_j);
-      if (resid > kMinJResidual) {
-        for (double &v : rad_j) {
-          v /= resid;
-        }
-        sp.valence_orbitals.push_back(make_reduced_table(
-            atom.r, atom.r0, atom.h, sh.n, sh.l,
-            static_cast<int>(n_zeta_shell) + 1, false, false, rc_1z, rad_j));
-      }
+      add_j_half(sh.n, sh.l, rc_1z, shell_rads,
+                 static_cast<int>(n_zeta_shell) + 1);
     }
 
     // Polarization shell on the outermost valence shell for DZP/TZP
@@ -624,6 +633,7 @@ build_species_impl(const std::string &symbol, int atomic_number,
               ? spectrum_per_l[static_cast<std::size_t>(l)]
               : 0;
       const int count = std::max(requested, n_val_l);
+      std::vector<std::vector<double>> chan_rads;
       for (int k = 0; k < count; ++k) {
         const int n_qn = l + 1 + n_core_l + k;
         double eps_k = 0.0;
@@ -640,6 +650,7 @@ build_species_impl(const std::string &symbol, int atomic_number,
         sp.valence_orbitals.push_back(
             make_reduced_table(atom.r, atom.r0, atom.h, n_qn, l, k + 1,
                                occ_shell == nullptr, false, rc_s, rad));
+        chan_rads.push_back(rad);
         if (occ_shell != nullptr) {
           for (int i = 0; i < n_pts; ++i) {
             const auto iu = static_cast<std::size_t>(i);
@@ -648,6 +659,13 @@ build_species_impl(const std::string &symbol, int atomic_number,
           }
         }
         r_cut_max = std::max(r_cut_max, sp.valence_orbitals.back().r_cut);
+      }
+      // ZORA-SOC: j = 1/2 functions of the occupied valence p shells, as in
+      // DZP/TZP (R-P8).
+      if (soc_basis && l == 1) {
+        for (int k = 0; k < n_val_l; ++k) {
+          add_j_half(l + 1 + n_core_l + k, l, rc_s, chan_rads, count + 1 + k);
+        }
       }
     }
   }

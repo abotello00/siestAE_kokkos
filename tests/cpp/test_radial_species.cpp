@@ -168,6 +168,41 @@ TEST_CASE("Confined-spectrum basis tiers: counts per l, one radius, linearly ind
         AllElectronSpeciesGenerator(opts).generate_species_with_rcuts("Al", 13, cfg, {7.0, 7.0}));
 }
 
+TEST_CASE("ZORA-SOC confined-spectrum tiers add the j = 1/2 p function (R-P8)",
+          "[species][basis][spectrum][zora_soc]") {
+    // Without it, Pb tier 2 split 6p by 1.15 eV (fully relativistic 1.49, DZP 1.39); with it 1.54.
+    BasisGenOptions opts;
+    opts.spectrum_tier = 2;
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::AtomicZora;
+    const SpeciesData pb_sr = AllElectronSpeciesGenerator(opts).generate_species("Pb", 82, cfg);
+    cfg.relativistic_mode = RelativisticMode::ZoraSoc;
+    const SpeciesData pb_so = AllElectronSpeciesGenerator(opts).generate_species("Pb", 82, cfg);
+    auto count_l = [](const SpeciesData& sp, int l) {
+        int n = 0;
+        for (const auto& orb : sp.valence_orbitals) {
+            n += (orb.l == l) ? 1 : 0;
+        }
+        return n;
+    };
+    REQUIRE(count_l(pb_so, 1) == count_l(pb_sr, 1) + 1);
+    REQUIRE(count_l(pb_so, 0) == count_l(pb_sr, 0));
+    REQUIRE(count_l(pb_so, 2) == count_l(pb_sr, 2));
+    const auto& pj = pb_so.valence_orbitals[static_cast<std::size_t>([&] {
+        int last = -1;
+        for (std::size_t i = 0; i < pb_so.valence_orbitals.size(); ++i) {
+            if (pb_so.valence_orbitals[i].l == 1) {
+                last = static_cast<int>(i);
+            }
+        }
+        return last;
+    }())];
+    REQUIRE(pj.zeta == count_l(pb_so, 1));
+    REQUIRE(pj.n_quantum == 6);
+    REQUIRE_FALSE(pj.is_polarization);
+}
+
 TEST_CASE("Basis generation succeeds for every element H-Rn with PBE, ZORA and non-relativistic",
           "[species][basis][all_elements]") {
     // Regression for OPEN_ISSUES A1: Au and Hg failed with GGA + ZORA when a DIIS step of the

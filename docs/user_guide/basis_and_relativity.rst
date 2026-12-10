@@ -129,5 +129,6 @@ Accuracy, as checked in tutorial 7:
   :doc:`accuracy`).
 * Spin-orbit splittings agree with fully relativistic atoms to a few per cent: Pb 5d 2.53 vs 2.59 eV (DZP),
   Pb 6p 1.50 vs 1.49 eV. For this, spin-orbit runs add a
-  :math:`j = 1/2` radial function to every valence p shell from Ge on (``spin="spin-orbit"`` therefore has one
-  more p function per such shell than the scalar-relativistic basis).
+  :math:`j = 1/2` radial function to every valence p shell from Ge on, in the split-norm and the confined-spectrum
+  bases alike (``spin="spin-orbit"`` therefore has one more p function per such shell than the scalar-relativistic
+  basis; without it Pb tier 2 split 6p by 1.15 eV).
