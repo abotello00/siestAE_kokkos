@@ -117,6 +117,13 @@ def test_settings_validation() -> None:
     assert sk.Settings(relativity="none").relativistic_mode == "non_relativistic"
 
 
+def test_mixed_periodicity_rejected() -> None:
+    """Slabs and wires (mixed pbc) are rejected: the Ewald sum is three-dimensional (P4)."""
+    with pytest.raises(ValueError):
+        sk.Structure(["Si"], [[0.0, 0.0, 0.0]], np.eye(3) * 5.0, (True, True, False))
+    assert sk.Structure(["Si"], [[0.0, 0.0, 0.0]], np.eye(3) * 5.0, (True, True, True)).is_periodic
+
+
 def test_confined_spectrum_basis_settings() -> None:
     """``tier1``..``tier4`` and ``s3p3d2f1`` map to the engine's confined-spectrum keys (A8)."""
     cfg = sk.Settings(basis="tier2", basis_radius_ang=3.7).to_config(periodic=True)

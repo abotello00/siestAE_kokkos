@@ -150,7 +150,9 @@ struct Structure {
     std::vector<std::string> species_labels;
     /// Initial atomic magnetic moments \f$(m_x, m_y, m_z)\f$ in \f$\mu_B\f$.
     std::vector<std::array<double, 3>> initial_moments;
-    /// Periodic boundary condition flags along \f$(\mathbf{a}_1, \mathbf{a}_2, \mathbf{a}_3)\f$.
+    /// Periodic boundary condition flags along \f$(\mathbf{a}_1, \mathbf{a}_2, \mathbf{a}_3)\f$:
+    /// all true (crystal) or all false (molecule). Slabs and wires are rejected by \c validate():
+    /// the Ewald sum is three-dimensional (OPEN_ISSUES P4).
     std::array<bool, 3> pbc = {true, true, true};
 
     /// Return number of atoms in the unit cell.

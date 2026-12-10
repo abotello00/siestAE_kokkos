@@ -66,6 +66,11 @@ void Structure::validate() const {
     if (volume() <= 1.0e-12) {
         throw std::invalid_argument("Structure cell volume must be strictly positive.");
     }
+    if (pbc[0] != pbc[1] || pbc[1] != pbc[2]) {
+        throw std::invalid_argument("Structure pbc must be all true (crystal) or all false "
+                                    "(molecule): slabs and wires need "
+                                    "a 2D/1D Coulomb treatment that is not implemented.");
+    }
     const std::size_t nat = positions.size();
     if (nat == 0) {
         throw std::invalid_argument("Structure must contain at least one atom.");

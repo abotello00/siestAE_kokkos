@@ -117,6 +117,20 @@ TEST_CASE("Structure volume and reciprocal lattice identity", "[core][types]") {
     }
 }
 
+TEST_CASE("Structure rejects mixed periodicity (slabs, wires; P4)", "[core][types]") {
+    Structure st;
+    st.positions = {{0.0, 0.0, 0.0}};
+    st.species_indices = {0};
+    st.atomic_numbers = {14};
+    st.species_labels = {"Si"};
+    st.pbc = {false, false, false};
+    st.validate();
+    st.pbc = {true, true, false};
+    REQUIRE_THROWS_AS(st.validate(), std::invalid_argument);
+    st.pbc = {true, false, false};
+    REQUIRE_THROWS_AS(st.validate(), std::invalid_argument);
+}
+
 TEST_CASE("SCFConfig and Observables DM_out invariants", "[core][invariants]") {
     SCFConfig cfg;
     cfg.validate();

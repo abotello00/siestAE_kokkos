@@ -76,7 +76,8 @@ class Structure:
 
     Theory:
         Lattice vectors are the rows of ``cell``. ``pbc`` marks periodic directions; with all three false the
-        system is a molecule or cluster and ``cell`` is ignored by the physics.
+        system is a molecule or cluster and ``cell`` is ignored by the physics. Mixed periodicity (slabs,
+        wires) is rejected: the electrostatics is three-dimensional Ewald.
 
     Algorithm:
         Immutable dataclass; helpers return modified copies.
@@ -85,7 +86,7 @@ class Structure:
         symbols: Element symbol (or species label) of each atom.
         positions: Cartesian positions in Angstrom, shape ``(n_atoms, 3)``.
         cell: Lattice vectors in Angstrom as rows, shape ``(3, 3)`` (a nominal box if omitted).
-        pbc: Periodic directions.
+        pbc: Periodic directions, all true or all false.
         magnetic_moments: Optional starting moment of each atom in Bohr magnetons, as a scalar (collinear,
             along z) or a 3-vector (non-collinear).
 
@@ -110,6 +111,9 @@ class Structure:
         object.__setattr__(self, "cell", cell)
         object.__setattr__(self, "symbols", tuple(self.symbols))
         object.__setattr__(self, "pbc", tuple(bool(p) for p in self.pbc))
+        if len(set(self.pbc)) != 1:
+            raise ValueError(f"pbc={self.pbc}: use all True (crystal) or all False (molecule); slabs and wires "
+                             "are not supported")
         if len(self.symbols) != pos.shape[0]:
             raise ValueError(f"{len(self.symbols)} symbols but {pos.shape[0]} positions")
         if self.magnetic_moments is not None and len(self.magnetic_moments) != pos.shape[0]:
