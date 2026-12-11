@@ -141,6 +141,9 @@ struct SCFProfileTimings {
     int grid_stream_num_chunks = 0;
     /// Total orbital + gradient buffer footprint in bytes.
     std::size_t grid_total_orbital_bytes = 0;
+    /// Whether the grid density and potential matrix ran on the device (a device orbital copy was
+    /// built).
+    bool grid_on_device = false;
 };
 
 /**

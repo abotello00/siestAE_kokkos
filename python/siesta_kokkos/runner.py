@@ -27,7 +27,25 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_BUILD_DIRS = ("cpu-openmp", "gpu-cuda", "gpu-hip", "gpu-sycl", "cpu-serial", "lin-openmp", "lin-cuda")
+_CPU_BUILD_DIRS = ("cpu-openmp", "lin-openmp", "cpu-serial")
+_GPU_BUILD_DIRS = {"nvidia": ("gpu-cuda", "lin-cuda"), "amd": ("gpu-hip",), "intel": ("gpu-sycl",)}
+
+
+def _gpu_vendors() -> list[str]:
+    """GPU vendors whose device files are present on this machine (Linux device nodes)."""
+    vendors = []
+    if Path("/dev/nvidia0").exists() or Path("/dev/nvidiactl").exists():
+        vendors.append("nvidia")
+    if Path("/dev/kfd").exists():
+        vendors.append("amd")
+    return vendors
+
+
+def _build_dirs() -> tuple[str, ...]:
+    """Repository build directories in search order: GPU builds first when a matching GPU is present (R-U3)."""
+    gpu = tuple(d for v in _gpu_vendors() for d in _GPU_BUILD_DIRS[v])
+    rest = tuple(d for ds in _GPU_BUILD_DIRS.values() for d in ds if d not in gpu)
+    return gpu + _CPU_BUILD_DIRS + rest
 
 
 class EngineError(RuntimeError):
@@ -54,7 +72,8 @@ def find_engine() -> Path:
         One executable serves every backend; which one is in use is chosen at build time.
 
     Algorithm:
-        ``$SIESTA_KOKKOS_RUN``, then the repository build directories in a fixed order, then ``PATH``.
+        ``$SIESTA_KOKKOS_RUN``, then the repository build directories (a CUDA or HIP build first when an
+        NVIDIA or AMD GPU is present, then the CPU builds), then ``PATH``.
 
     Returns:
         Path to an existing executable.
@@ -71,7 +90,7 @@ def find_engine() -> Path:
         if p.is_file():
             return p
         raise FileNotFoundError(f"SIESTA_KOKKOS_RUN={env} does not exist")
-    for d in _BUILD_DIRS:
+    for d in _build_dirs():
         p = REPO_ROOT / "build" / d / "siesta_kokkos_run"
         if p.is_file():
             return p

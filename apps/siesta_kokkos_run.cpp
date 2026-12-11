@@ -462,6 +462,7 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
         {"grid_use_pinned_streaming", p.grid_use_pinned_streaming},
         {"grid_stream_num_chunks", p.grid_stream_num_chunks},
         {"grid_total_orbital_bytes", p.grid_total_orbital_bytes},
+        {"grid_on_device", p.grid_on_device},
     };
 }
 

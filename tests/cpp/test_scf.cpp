@@ -323,3 +323,32 @@ TEST_CASE("Decoupled spin mixing weight is capped at a full step (R-A6)", "[scf]
     REQUIRE(next[0] == Catch::Approx(1.0).margin(1.0e-14));
     REQUIRE(next[1] == Catch::Approx(-1.0).margin(1.0e-14));
 }
+
+TEST_CASE("Device grid cache only for runs the device kernels cover (R-U3)", "[scf][driver]") {
+    Structure h_atom;
+    h_atom.pbc = {false, false, false};
+    h_atom.cell = {20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0};
+    h_atom.positions = {{0.0, 0.0, 0.0}};
+    h_atom.species_indices = {0};
+    h_atom.atomic_numbers = {1};
+    h_atom.species_labels = {"H"};
+    h_atom.initial_moments = {{0.0, 0.0, 1.0}};
+
+    SCFDriver driver;
+    SCFRunOptions opts;
+    opts.basis_options.tier = BasisTier::SZ;
+    SCFConfig cfg;
+    cfg.nspin = 2;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.grid_tier = GridTier::Light;
+    cfg.grid_backend = GridBackend::Device;
+    cfg.max_scf_iter = 2;
+
+    const auto gga = driver.run(h_atom, cfg, opts);
+    REQUIRE(gga.profile.grid_on_device);
+
+    cfg.xc_functional = XCFunctional::MggaR2Scan;
+    const auto mgga = driver.run(h_atom, cfg, opts);
+    REQUIRE_FALSE(mgga.profile.grid_on_device);
+    REQUIRE(std::isfinite(mgga.observables.final_post_scf_free_e));
+}

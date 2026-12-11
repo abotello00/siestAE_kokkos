@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -303,10 +304,15 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     prof.becke_grid_s += elapsed_s(t0);
 
     t0 = Clock::now();
-    const bool grid_on_device =
+    // The device grid kernels cover nspin 1 and 2 without the meta-GGA tau terms; other runs keep
+    // the grid on the host, so the device orbital copy is not built for them (R-U3).
+    const bool device_grid_capable =
+        (eff_cfg.nspin == 1 || eff_cfg.nspin == 2) && !xc::is_mgga_functional(eff_cfg);
+    const bool grid_device_requested =
         eff_cfg.grid_backend == core::GridBackend::Device ||
         (eff_cfg.grid_backend == core::GridBackend::Auto &&
          !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible);
+    const bool grid_on_device = grid_device_requested && device_grid_capable;
     const grid::GridEvalContext grid_ctx = grid::build_grid_eval_context(
         structure, species, basis, pattern, grid,
         options.grid_max_cache_bytes > 0 ? options.grid_max_cache_bytes
@@ -318,6 +324,17 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     prof.grid_use_pinned_streaming = grid_ctx.use_pinned_streaming;
     prof.grid_stream_num_chunks = grid_ctx.stream_num_chunks;
     prof.grid_total_orbital_bytes = grid_ctx.total_orbital_bytes;
+    prof.grid_on_device = grid_ctx.device != nullptr;
+    if (eff_cfg.grid_backend == core::GridBackend::Device && !prof.grid_on_device) {
+        std::cerr << "siesta_kokkos: warning: grid_backend \"device\" requested, but the grid "
+                     "density and potential matrix run on the host ("
+                  << (!device_grid_capable
+                          ? "the device kernels cover nspin 1 or 2 without meta-GGA"
+                      : !grid_ctx.orbitals_cached
+                          ? "the orbitals do not fit the cache and are streamed"
+                          : "the orbital cache does not fit in device memory")
+                  << ")\n";
+    }
 
     const std::size_t n_pts = static_cast<std::size_t>(grid.n_points);
     const std::size_t nnz_u = static_cast<std::size_t>(pattern.nnz);
