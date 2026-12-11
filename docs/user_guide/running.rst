@@ -24,7 +24,7 @@ The command
    * - ``--version``
      - Print the version and the path of the engine that will be used
 
-Exit status: 0 converged, 1 input or engine error, 2 SCF not converged, 3 ``--check`` found unused keywords.
+Exit status: 0 converged, 1 input or engine error, 2 SCF not converged, 3 ``--check`` found unused or repeated keywords.
 
 The report
 ----------

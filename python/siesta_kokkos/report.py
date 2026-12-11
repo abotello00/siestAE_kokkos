@@ -98,7 +98,7 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
         w(f"    {i + 1:4d} {sym:6s} {p[0]:12.6f} {p[1]:12.6f} {p[2]:12.6f}")
     w("")
     if st.is_periodic:
-        shift = s.effective_kshift()
+        shift = s.effective_kshift(st.cell)
         kdesc = "x".join(str(k) for k in s.kmesh) + (" shifted" if any(x != 0.0 for x in shift) else
                                                      " Gamma-centred")
     else:

@@ -11,7 +11,9 @@ Algorithm:
     unused keywords - typos, or SIESTA features this code does not have - can be reported.
 
 Invariants:
-    - A keyword given twice is an error.
+    - A keyword given twice keeps its first value, as in SIESTA; repeats are listed in ``FdfInput.duplicates``.
+    - ``%include file`` inserts another file, relative to the including one.
+    - Malformed lines raise ``ValueError`` naming the block or keyword.
     - Without ``LatticeVectors``/``LatticeConstant`` (or with ``SK.Periodic F``) the system is a molecule.
 
 SIESTA/AE Mapping:
@@ -30,7 +32,7 @@ import numpy as np
 
 from siesta_kokkos.calculation import Calculation, Settings
 from siesta_kokkos.results import BandPath
-from siesta_kokkos.structure import ELEMENTS, MOLECULE_BOX_BOHR, Structure
+from siesta_kokkos.structure import ELEMENTS, MOLECULE_BOX_BOHR, Structure, atomic_number
 from siesta_kokkos.units import ANG_BOHR, BOHR_ANG, KB_EV_PER_K, energy_to_ev, length_to_bohr
 
 _HINTS = {
@@ -46,6 +48,24 @@ _HINTS = {
 
 def _norm(label: str) -> str:
     return re.sub(r"[._\-]", "", label).lower()
+
+
+# Subshells in Madelung order (n + l, then n) with their capacity, for the Hund's-rule moment of DM.InitSpin +/-.
+_MADELUNG = sorted(((n, ang) for n in range(1, 8) for ang in range(min(n, 4))), key=lambda s: (s[0] + s[1], s[0]))
+
+
+def _hund_moment(symbol: str) -> float:
+    """Largest spin moment (Bohr magnetons) of the neutral free atom: the open subshell of the Madelung filling
+    with Hund's rule (exceptions such as Cr, Cu and Gd are not applied)."""
+    left, m = atomic_number(symbol), 0
+    for _n, ang in _MADELUNG:
+        cap = 2 * (2 * ang + 1)
+        occ = min(cap, left)
+        left -= occ
+        m = min(occ, cap - occ)
+        if left == 0:
+            break
+    return float(m)
 
 
 def _logical(text: str) -> bool:
@@ -73,6 +93,7 @@ class FdfInput:
         system_name: ``SystemName``.
         unused: Labels present in the file but not used, in file order.
         hints: Explanations for unused labels that correspond to SIESTA features.
+        duplicates: Labels given more than once (the first occurrence is used), in file order.
 
     Invariants:
         - ``unused`` lists original spellings.
@@ -86,15 +107,44 @@ class FdfInput:
     system_name: str = ""
     unused: list[str] = field(default_factory=list)
     hints: dict[str, str] = field(default_factory=dict)
+    duplicates: list[str] = field(default_factory=list)
+
+
+def _expand_includes(text: str, base_dir: Path | None, depth: int = 0) -> list[str]:
+    """Lines of ``text`` with every ``%include file`` replaced by that file's lines (recursively)."""
+    if depth > 8:
+        raise ValueError("%include nested more than 8 levels deep")
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = re.split(r"[#!;]", raw, maxsplit=1)[0].strip()
+        if line.lower().startswith("%include"):
+            parts = line.split(None, 1)
+            if len(parts) < 2:
+                raise ValueError("%include needs a file name")
+            path = Path(parts[1].strip())
+            if not path.is_absolute():
+                path = (base_dir or Path.cwd()) / path
+            out.extend(_expand_includes(path.read_text(encoding="utf-8"), path.parent, depth + 1))
+        else:
+            out.append(raw)
+    return out
+
+
+def _fields(line: str, n: int, block: str) -> list[str]:
+    parts = line.split()
+    if len(parts) < n:
+        raise ValueError(f"%block {block}: line {line!r} needs at least {n} fields")
+    return parts
 
 
 class _Fdf:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, base_dir: Path | None = None) -> None:
         self.values: dict[str, tuple[str, str]] = {}
         self.blocks: dict[str, tuple[str, list[str]]] = {}
         self.order: list[str] = []
         self.used: set[str] = set()
-        lines = iter(text.splitlines())
+        self.duplicates: list[str] = []
+        lines = iter(_expand_includes(text, base_dir))
         for raw in lines:
             line = re.split(r"[#!;]", raw, maxsplit=1)[0].strip()
             if not line:
@@ -120,7 +170,8 @@ class _Fdf:
     def _add(self, label: str, item: tuple[str, Any]) -> None:
         key = _norm(label)
         if key in self.values or key in self.blocks:
-            raise ValueError(f"keyword {label!r} given twice")
+            self.duplicates.append(label)  # first occurrence wins, as in SIESTA's fdf
+            return
         if item[0] == "block":
             self.blocks[key] = (label, item[1])
         else:
@@ -189,7 +240,7 @@ def _spin(fdf: _Fdf) -> str:
     return "none"
 
 
-def read_fdf_text(text: str) -> FdfInput:
+def read_fdf_text(text: str, base_dir: Path | None = None) -> FdfInput:
     """Parse ``.fdf`` text; see :func:`read_fdf`.
 
     Theory:
@@ -200,6 +251,7 @@ def read_fdf_text(text: str) -> FdfInput:
 
     Parameters:
         text: Content of an ``.fdf`` file.
+        base_dir: Directory that relative ``%include`` paths refer to [current directory].
 
     Returns:
         The :class:`FdfInput`.
@@ -210,7 +262,7 @@ def read_fdf_text(text: str) -> FdfInput:
     SIESTA/AE Mapping:
         ``fdf_init`` on an input stream.
     """
-    fdf = _Fdf(text)
+    fdf = _Fdf(text, base_dir)
     label = fdf.get("SystemLabel") or "siesta_kokkos"
     name = fdf.get("SystemName") or ""
 
@@ -220,11 +272,19 @@ def read_fdf_text(text: str) -> FdfInput:
         raise ValueError("%block ChemicalSpeciesLabel is required (index, atomic number, label)")
     species: dict[int, str] = {}
     for line in species_block:
-        idx, z, lab = line.split()[:3]
+        idx, z, lab = _fields(line, 3, "ChemicalSpeciesLabel")[:3]
         if int(z) < 1 or int(z) >= len(ELEMENTS):
             raise ValueError(f"ChemicalSpeciesLabel: atomic number {z} out of range (ghost atoms not supported)")
-        species[int(idx)] = lab if lab.split("_")[0].rstrip("0123456789").lower() == ELEMENTS[int(z)].lower() \
-            else ELEMENTS[int(z)]
+        # Species stay distinct: "Fe-up"/"Fe.dn" become "Fe_up"/"Fe_dn", a label that does not start with the
+        # element (e.g. "Ox" for O... is kept as "O_Ox"), so the element is always readable (R-U6).
+        elem = ELEMENTS[int(z)]
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", lab).strip("_")
+        if safe.split("_")[0].rstrip("0123456789").lower() == elem.lower():
+            species[int(idx)] = safe
+        else:
+            species[int(idx)] = f"{elem}_{safe}" if safe and safe.lower() != elem.lower() else elem
+    if len(set(species.values())) != len(species):
+        raise ValueError("ChemicalSpeciesLabel: two species have the same label")
     n_species = fdf.get("NumberOfSpecies")
     if n_species is not None and int(n_species) != len(species):
         raise ValueError(f"NumberOfSpecies {n_species} but {len(species)} species listed")
@@ -239,9 +299,12 @@ def read_fdf_text(text: str) -> FdfInput:
         periodic = _logical(periodic_flag)
     scale = a_bohr if a_bohr is not None else ANG_BOHR
     if vec_block is not None:
-        cell_bohr = np.array([[float(x) for x in ln.split()[:3]] for ln in vec_block]) * scale
+        if len(vec_block) < 3:
+            raise ValueError("%block LatticeVectors needs three lines")
+        cell_bohr = np.array([[float(x) for x in _fields(ln, 3, "LatticeVectors")[:3]] for ln in vec_block[:3]]) \
+            * scale
     elif par_block is not None:
-        a, b, c, al, be, ga = (float(x) for x in par_block[0].split()[:6])
+        a, b, c, al, be, ga = (float(x) for x in _fields(par_block[0], 6, "LatticeParameters")[:6])
         al, be, ga = np.radians([al, be, ga])
         cx = np.cos(be)
         cy = (np.cos(al) - np.cos(be) * np.cos(ga)) / np.sin(ga)
@@ -257,13 +320,17 @@ def read_fdf_text(text: str) -> FdfInput:
     coord_block = fdf.block("AtomicCoordinatesAndAtomicSpecies")
     if coord_block is None:
         raise ValueError("%block AtomicCoordinatesAndAtomicSpecies is required")
-    xyz = np.array([[float(x) for x in ln.split()[:3]] for ln in coord_block])
-    sp_idx = [int(ln.split()[3]) for ln in coord_block]
+    rows_c = [_fields(ln, 4, "AtomicCoordinatesAndAtomicSpecies") for ln in coord_block]
+    xyz = np.array([[float(x) for x in r[:3]] for r in rows_c])
+    sp_idx = [int(r[3]) for r in rows_c]
+    if unknown := sorted(set(sp_idx) - set(species)):
+        raise ValueError(f"AtomicCoordinatesAndAtomicSpecies: species index {unknown[0]} is not in "
+                         "ChemicalSpeciesLabel")
     if fmt in ("bohr", "notscaledcartesianbohr"):
         pos_bohr = xyz
-    elif fmt in ("ang", "notscaledcartesianang"):
+    elif fmt in ("ang", "angstrom", "notscaledcartesianang"):
         pos_bohr = xyz * ANG_BOHR
-    elif fmt in ("scaledcartesian",):
+    elif fmt in ("scaledcartesian", "latticeconstant"):
         pos_bohr = xyz * scale
     elif fmt in ("fractional", "scaledbylatticevectors"):
         pos_bohr = xyz @ cell_bohr
@@ -281,10 +348,13 @@ def read_fdf_text(text: str) -> FdfInput:
     if init_spin is not None:
         moments = [0.0] * len(symbols)
         for ln in init_spin:
-            parts = ln.split()
+            parts = _fields(ln, 2, "DM.InitSpin")
             i = int(parts[0]) - 1
-            v = {"+": 1.0, "-": -1.0}.get(parts[1], None)
-            m = float(parts[1]) if v is None else v
+            if not 0 <= i < len(symbols):
+                raise ValueError(f"DM.InitSpin: atom index {parts[0]} is not in 1..{len(symbols)}")
+            # "+" / "-": the largest moment of the free atom (Hund's rule), as SIESTA's maximum polarization
+            sign = {"+": 1.0, "-": -1.0}.get(parts[1])
+            m = float(parts[1]) if sign is None else sign * _hund_moment(symbols[i])
             if len(parts) >= 4:
                 th, ph = np.radians(float(parts[2])), np.radians(float(parts[3]))
                 moments[i] = [m * np.sin(th) * np.cos(ph), m * np.sin(th) * np.sin(ph), m * np.cos(th)]
@@ -298,7 +368,12 @@ def read_fdf_text(text: str) -> FdfInput:
     kw: dict[str, Any] = {"xc": _xc(fdf), "spin": spin}
     kblock = fdf.block("kgrid.MonkhorstPack")
     if kblock is not None:
-        rows = [ln.split() for ln in kblock]
+        if len(kblock) < 3:
+            raise ValueError("%block kgrid.MonkhorstPack needs three lines")
+        rows = [_fields(ln, 3, "kgrid.MonkhorstPack") for ln in kblock[:3]]
+        if any(int(rows[i][j]) != 0 for i in range(3) for j in range(3) if i != j):
+            raise ValueError("kgrid.MonkhorstPack: only diagonal meshes are supported (off-diagonal entries "
+                             "are not zero)")
         kw["kmesh"] = tuple(int(rows[i][i]) for i in range(3))
         if any(len(rows[i]) > 3 for i in range(3)):  # explicit shift column; otherwise the automatic shift
             kw["kshift"] = tuple(float(rows[i][3]) if len(rows[i]) > 3 else 0.0 for i in range(3))
@@ -315,13 +390,14 @@ def read_fdf_text(text: str) -> FdfInput:
     if (vr := fdf.block("SK.ValenceRadii")) is not None:
         radii: dict[str, tuple[float, ...]] = {}
         for ln in vr:
-            parts = ln.split()
+            parts = _fields(ln, 2, "SK.ValenceRadii")
             scale = BOHR_ANG if parts[-1].lower() == "bohr" else 1.0
             vals = parts[1:-1] if parts[-1].lower() in ("bohr", "ang") else parts[1:]
             radii[parts[0]] = tuple(float(x) * scale for x in vals)
         kw["valence_radii_ang"] = radii
     if (fc := fdf.block("SK.FrozenCoreElectrons")) is not None:
-        kw["frozen_core_electrons"] = {ln.split()[0]: int(ln.split()[1]) for ln in fc if ln.split()}
+        kw["frozen_core_electrons"] = {
+            p[0]: int(p[1]) for p in (_fields(ln, 2, "SK.FrozenCoreElectrons") for ln in fc)}
     for lab, key, conv in (
         ("MaxSCFIterations", "max_scf_iterations", int), ("SCF.DM.Tolerance", "dm_tolerance", float),
         ("DM.Tolerance", "dm_tolerance", float), ("SCF.Mixer.Weight", "mixing_weight", float),
@@ -357,10 +433,10 @@ def read_fdf_text(text: str) -> FdfInput:
         scale_kind = _norm(fdf.get("BandLinesScale") or "pi/a")
         labels: list[str] = []
         corners: list[tuple[float, float, float]] = []
-        n_total = 0
+        counts: list[int] = []
         for ln in bl:
-            parts = ln.split()
-            n_total += int(parts[0])
+            parts = _fields(ln, 4, "BandLines")
+            counts.append(int(parts[0]))
             k = np.array([float(x) for x in parts[1:4]])
             if scale_kind in ("reciprocallatticevectors",):
                 kf = k
@@ -370,12 +446,16 @@ def read_fdf_text(text: str) -> FdfInput:
                 kf = cell_bohr @ (k * np.pi / a_bohr) / (2.0 * np.pi)
             corners.append((float(kf[0]), float(kf[1]), float(kf[2])))
             labels.append(parts[4] if len(parts) > 4 else "")
-        band_path = BandPath(tuple(labels), tuple(corners), max(n_total, 2))
+        if len(corners) < 2:
+            raise ValueError("%block BandLines needs at least two points")
+        # SIESTA: the count on a line is the number of points from the previous corner to this one
+        segments = tuple(max(1, n) for n in counts[1:])
+        band_path = BandPath(tuple(labels), tuple(corners), max(sum(counts), 2), segments)
 
     unused = fdf.unused()
     hints = {u: _HINTS[_norm(u)] for u in unused if _norm(u) in _HINTS}
     calc = Calculation(structure, settings, label)
-    return FdfInput(calc, band_path, name, unused, hints)
+    return FdfInput(calc, band_path, name, unused, hints, fdf.duplicates)
 
 
 def read_fdf(path: str | Path) -> FdfInput:
@@ -410,4 +490,5 @@ def read_fdf(path: str | Path) -> FdfInput:
     SIESTA/AE Mapping:
         ``fdf_init(input.fdf)``.
     """
-    return read_fdf_text(Path(path).read_text(encoding="utf-8"))
+    p = Path(path)
+    return read_fdf_text(p.read_text(encoding="utf-8"), p.parent)

@@ -96,7 +96,7 @@ def test_fdf_molecule_spin_and_bandlines() -> None:
     )
     c = mol.calculation
     assert not c.structure.is_periodic
-    assert c.settings.nspin == 2 and c.structure.magnetic_moments == (1.0, 1.0)
+    assert c.settings.nspin == 2 and c.structure.magnetic_moments == (2.0, 1.0)  # "+": Hund's rule, O 2p4
     assert abs(c.settings.temperature_k - 300.0) < 0.1
     base = SI_FDF.replace("MeshCutof 300 Ry\n", "")
     pi_a = sk.read_fdf_text(base + "%block BandLines\n 1 0 0 0 G\n 10 0 2 0 X\n%endblock BandLines\n")
@@ -322,3 +322,54 @@ def test_band_edges_and_gamma_only_metal() -> None:
     assert vbm == pytest.approx(-0.3 * HARTREE_EV)
     assert np.isnan(cbm)
     assert np.isnan(full.band_gap())
+
+
+def test_hexagonal_default_kshift() -> None:
+    """Even meshes on a hexagonal lattice stay Gamma-centred in the plane (R-U6)."""
+    a, c = 3.2, 5.2
+    hexc = [[a, 0.0, 0.0], [-a / 2, a * 3**0.5 / 2, 0.0], [0.0, 0.0, c]]
+    assert sk.Settings(kmesh=(4, 4, 2)).effective_kshift(hexc) == [0.0, 0.0, 0.5]
+    assert sk.Settings(kmesh=(4, 4, 2)).effective_kshift([[0, 2.7, 2.7], [2.7, 0, 2.7], [2.7, 2.7, 0]]) == [0.5] * 3
+    hcp = sk.Structure(("Mg", "Mg"), [[0, 0, 0], [0, a / 3**0.5, c / 2]], hexc, (True, True, True))
+    case = sk.Calculation(hcp, sk.Settings(kmesh=(6, 6, 4))).to_case()
+    assert case["config"]["kshift"] == [0.0, 0.0, 0.5]
+
+
+def test_fdf_reader_pitfalls() -> None:
+    """Species labels stay distinct, first value wins, Angstrom, %include, BandLines counts, checks (R-U6)."""
+    inp = sk.read_fdf_text("PAO.BasisSize DZP\n" + SI_FDF)
+    assert inp.calculation.settings.basis == "DZP" and inp.duplicates == ["PAO.BasisSize"]
+    fe = """%block ChemicalSpeciesLabel
+1 26 Fe-up
+2 26 Fe.dn
+%endblock ChemicalSpeciesLabel
+AtomicCoordinatesFormat Angstrom
+%block AtomicCoordinatesAndAtomicSpecies
+0 0 0 1
+1.4 1.4 1.4 2
+%endblock AtomicCoordinatesAndAtomicSpecies
+Spin polarized
+%block DM.InitSpin
+1 +
+2 -
+%endblock DM.InitSpin
+"""
+    st = sk.read_fdf_text(fe).calculation.structure
+    assert st.symbols == ("Fe_up", "Fe_dn") and st.magnetic_moments == (4.0, -4.0)
+    assert st.positions[1] == pytest.approx([1.4, 1.4, 1.4])
+    for bad in (fe.replace("1 +", "0 +"), fe.replace("1.4 1.4 1.4 2", "1.4 1.4 1.4")):
+        with pytest.raises(ValueError):
+            sk.read_fdf_text(bad)
+    with pytest.raises(ValueError, match="diagonal"):
+        sk.read_fdf_text(SI_FDF.replace(" 2 0 0 0.0", " 2 1 0 0.0"))
+    bands = sk.read_fdf_text(SI_FDF + "%block BandLines\n1 0 0 0 G\n20 1 0 0 X\n10 1 1 0 W\n%endblock BandLines\n")
+    assert bands.band_path is not None and bands.band_path.segment_points == (20, 10)
+    assert len(bands.band_path.kpoints(bands.calculation.structure)[0]) == 31
+
+
+def test_fdf_include(tmp_path: Path) -> None:
+    """``%include`` is read relative to the including file; its keywords come first."""
+    (tmp_path / "common.fdf").write_text("PAO.BasisSize SZ\n", encoding="utf-8")
+    (tmp_path / "main.fdf").write_text("%include common.fdf\n" + SI_FDF, encoding="utf-8")
+    assert sk.read_fdf(tmp_path / "main.fdf").calculation.settings.basis == "SZ"
+

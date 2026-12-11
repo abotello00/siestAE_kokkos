@@ -4,7 +4,8 @@ Input keywords
 Inputs use SIESTA's FDF format. As in SIESTA, labels are case-insensitive and ``.``, ``-`` and ``_`` inside
 labels are ignored (``PAO.BasisSize`` = ``pao-basis-size``); ``#``, ``!`` and ``;`` start comments; physical
 values carry their unit (``5.43 Ang``, ``300 K``, ``0.02 eV``). Every keyword that is present but not used is
-reported, by ``--check`` and at the top of the output.
+reported, by ``--check`` and at the top of the output. ``%include file`` inserts another file (relative to the
+including one). A keyword given twice keeps its first value, as in SIESTA, with a warning.
 
 Geometry
 --------
@@ -21,8 +22,9 @@ Geometry
      - Title; prefix of the output files
    * - ``%block ChemicalSpeciesLabel``
      - required
-     - ``index Z label`` per species. The label must start with the element symbol (``Fe``, ``Fe_up``,
-       ``O2``); there are no pseudopotential files
+     - ``index Z label`` per species; there are no pseudopotential files. Labels that start with the element
+       symbol are kept, with ``-`` and ``.`` turned into ``_`` (``Fe-up`` becomes ``Fe_up``); other labels get
+       the element in front (``Ox`` with Z = 8 becomes ``O_Ox``), so species with the same Z stay distinct
    * - ``NumberOfAtoms``, ``NumberOfSpecies``
      - (counted)
      - Checked against the blocks if given
@@ -37,8 +39,8 @@ Geometry
      - ``a b c alpha beta gamma``
    * - ``AtomicCoordinatesFormat``
      - ``Bohr``
-     - ``Bohr``/``NotScaledCartesianBohr``, ``Ang``/``NotScaledCartesianAng``, ``ScaledCartesian``,
-       ``Fractional``/``ScaledByLatticeVectors``
+     - ``Bohr``/``NotScaledCartesianBohr``, ``Ang``/``Angstrom``/``NotScaledCartesianAng``,
+       ``ScaledCartesian``/``LatticeConstant``, ``Fractional``/``ScaledByLatticeVectors``
    * - ``%block AtomicCoordinatesAndAtomicSpecies``
      - required
      - ``x y z species`` per atom
@@ -66,8 +68,8 @@ Electronic structure
        ``NonCollinearSpin``, ``SpinOrbit`` logicals)
    * - ``%block DM.InitSpin``
      - (none)
-     - ``atom moment [theta phi]``; ``moment`` may be ``+``/``-`` (= +/- 1 mu_B). Needed to find magnetic
-       solutions
+     - ``atom moment [theta phi]``; ``moment`` may be ``+``/``-``, the largest moment of the free atom (Hund's
+       rule on the Madelung filling: Fe 4, O 2 mu_B). Needed to find magnetic solutions
    * - ``ElectronicTemperature``
      - ``300 K``
      - Fermi-Dirac smearing; default unit Ry as in SIESTA. Use ``0 K`` for molecules
@@ -145,9 +147,11 @@ Basis and accuracy
        pseudopotential being checked (Python: ``frozen_core_electrons``)
    * - ``%block kgrid.MonkhorstPack``
      - Gamma only
-     - Diagonal ``n`` and the fourth column as shift. Without a fourth column, even meshes are shifted by 0.5
-       (the Monkhorst-Pack mesh, much faster to converge for fcc and diamond lattices) and odd ones are
-       Gamma-centred; write ``0.0`` for a Gamma-centred even mesh (tutorial 2)
+     - Diagonal ``n`` and the fourth column as shift; off-diagonal entries must be 0. Without a fourth column,
+       even meshes are shifted by 0.5 (the Monkhorst-Pack mesh, much faster to converge for fcc and diamond
+       lattices) and odd ones are Gamma-centred, except along the two in-plane vectors of a hexagonal
+       lattice, which stay Gamma-centred (a shift there breaks the threefold axis); write ``0.0`` for a
+       Gamma-centred even mesh (tutorial 2)
 
 SCF and output
 --------------
@@ -192,7 +196,8 @@ SCF and output
      - ``pi/a`` or ``ReciprocalLatticeVectors``
    * - ``%block BandLines``
      - (none)
-     - ``n k1 k2 k3 label`` per corner (first ``n`` = 1); writes ``<label>.bands``
+     - ``n k1 k2 k3 label`` per corner: ``n`` points from the previous corner to this one (first ``n`` = 1);
+       writes ``<label>.bands``
 
 Not used
 --------

@@ -60,6 +60,45 @@ SPECTRUM_TIERS = ("tier1", "tier2", "tier3", "tier4")
 _SPECTRUM_SPEC = re.compile(r"^(?:[spdfg]\d+)+$")
 
 
+def hexagonal_plane(cell: Any, tol: float = 1.0e-3) -> tuple[int, ...]:
+    """Indices of the two lattice vectors spanning a hexagonal plane, or ``()``.
+
+    Theory:
+        A hexagonal (or hcp, or rhombohedral in hexagonal axes) lattice has two vectors of equal length at
+        60 or 120 degrees, both perpendicular to the third. A Monkhorst-Pack mesh shifted by half a step along
+        them is not invariant under the threefold rotation; a Gamma-centred mesh is.
+
+    Algorithm:
+        Checks the three pairs of rows of ``cell`` for equal length, a cosine of +-1/2 and orthogonality to the
+        remaining row, all to the relative tolerance ``tol``.
+
+    Parameters:
+        cell: Lattice vectors as rows (any length unit).
+        tol: Relative tolerance.
+
+    Returns:
+        ``(i, j)`` with ``i < j``, or ``()``.
+
+    Invariants:
+        - Cubic, tetragonal and orthorhombic cells give ``()``.
+
+    SIESTA/AE Mapping:
+        SIESTA leaves the shift to the user (``kgrid.MonkhorstPack``); this only sets the automatic default.
+    """
+    a = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    lengths = np.linalg.norm(a, axis=1)
+    if np.any(lengths <= 0.0):
+        return ()
+    for i, j, k in ((0, 1, 2), (0, 2, 1), (1, 2, 0)):
+        if abs(lengths[i] - lengths[j]) > tol * lengths[i]:
+            continue
+        cos_ij = float(a[i] @ a[j]) / (lengths[i] * lengths[j])
+        perp = max(abs(float(a[i] @ a[k])), abs(float(a[j] @ a[k]))) / (lengths[i] * lengths[k])
+        if abs(abs(cos_ij) - 0.5) <= tol and perp <= tol:
+            return (i, j)
+    return ()
+
+
 def spectrum_basis(basis: str) -> tuple[int, list[int]] | None:
     """Confined-spectrum basis of a ``basis`` name: ``(tier, [])``, ``(0, [N_s, N_p, ...])`` or ``None``.
 
@@ -141,7 +180,9 @@ class Settings:
         kmesh: Monkhorst-Pack mesh [``(1, 1, 1)``]; ignored for molecules.
         kshift: Fractional shift of the mesh [automatic: 0.5 along periodic directions with an even number of
             points, 0 otherwise - the shifted Monkhorst-Pack mesh, which converges much faster for fcc and
-            diamond lattices; ``(0, 0, 0)`` gives a Gamma-centred mesh].
+            diamond lattices - except in the hexagonal plane (two equal vectors at 60 or 120 degrees), which
+            stays Gamma-centred because a shift there breaks the threefold axis; ``(0, 0, 0)`` gives a
+            Gamma-centred mesh].
         temperature_k: Fermi-Dirac electronic temperature in K [300].
         symmetry: Use crystal / magnetic symmetry [True].
         forces: Compute forces and stress [True].
@@ -283,14 +324,21 @@ class Settings:
             return "zora_soc"
         return RELATIVITY[(self.relativity or "zora").lower()]
 
-    def effective_kshift(self) -> list[float]:
-        """The k-mesh shift that is used: ``kshift`` if given, else 0.5 for even meshes and 0 for odd ones."""
+    def effective_kshift(self, cell: Any = None) -> list[float]:
+        """The k-mesh shift that is used: ``kshift`` if given, else 0.5 for even meshes and 0 for odd ones.
+
+        With the lattice vectors ``cell`` (rows), the two in-plane directions of a hexagonal lattice are not
+        shifted: a half-step shift of an even mesh there breaks the threefold symmetry (R-U6).
+        """
         if self.kshift is not None:
             return [float(x) for x in self.kshift]
-        return [0.5 if (n > 1 and n % 2 == 0) else 0.0 for n in self.kmesh]
+        shift = [0.5 if (n > 1 and n % 2 == 0) else 0.0 for n in self.kmesh]
+        for i in hexagonal_plane(cell) if cell is not None else ():
+            shift[i] = 0.0
+        return shift
 
-    def to_config(self, periodic: bool) -> dict[str, Any]:
-        """``config`` block of the engine's ``case.json``."""
+    def to_config(self, periodic: bool, cell: Any = None) -> dict[str, Any]:
+        """``config`` block of the engine's ``case.json`` (``cell``: lattice vectors as rows, for the k-shift)."""
         cfg: dict[str, Any] = {
             "nspin": self.nspin,
             "xc_functional": XC_NAMES[self.xc.lower()],
@@ -298,7 +346,7 @@ class Settings:
             "grid_tier": self.grid.lower(),
             "basis_tier": self.basis.upper() if self.basis.upper() in BASES else "DZP",
             "kmesh": list(self.kmesh) if periodic else [1, 1, 1],
-            "kshift": self.effective_kshift() if periodic else [0.0, 0.0, 0.0],
+            "kshift": self.effective_kshift(cell) if periodic else [0.0, 0.0, 0.0],
             "electronic_temperature_k": float(self.temperature_k),
             "enable_symmetry": bool(self.symmetry),
             "compute_forces_stress": bool(self.forces),
@@ -391,7 +439,7 @@ class Calculation:
 
     def to_case(self, band_kpoints: np.ndarray | None = None) -> dict[str, Any]:
         """The engine's complete input (``case.json`` content)."""
-        cfg = self.settings.to_config(self.structure.is_periodic)
+        cfg = self.settings.to_config(self.structure.is_periodic, self.structure.cell)
         if band_kpoints is not None:
             cfg["band_kpoints"] = np.asarray(band_kpoints, dtype=np.float64).tolist()
         return {"structure": self.structure.to_case(), "config": cfg}

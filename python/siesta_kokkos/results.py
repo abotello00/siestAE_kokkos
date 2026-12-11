@@ -66,6 +66,8 @@ class BandPath:
         labels: Name of each corner (``"G"`` is printed as Gamma).
         corners: Fractional coordinates of each corner.
         n_points: Approximate total number of k-points.
+        segment_points: Points per segment (``len(corners) - 1`` values, from SIESTA ``BandLines``); when empty,
+            ``n_points`` is shared out in proportion to the segment lengths.
 
     Invariants:
         - ``len(labels) == len(corners) >= 2``.
@@ -77,6 +79,7 @@ class BandPath:
     labels: tuple[str, ...]
     corners: tuple[tuple[float, float, float], ...]
     n_points: int = 60
+    segment_points: tuple[int, ...] = ()
 
     @classmethod
     def from_labels(cls, lattice: str, path: str, n_points: int = 60) -> BandPath:
@@ -102,7 +105,10 @@ class BandPath:
         ticks = [0.0]
         x0 = 0.0
         for i, length in enumerate(seg_len):
-            n = max(2, int(round(self.n_points * length / total)))
+            if self.segment_points:
+                n = max(1, int(self.segment_points[i]))
+            else:
+                n = max(2, int(round(self.n_points * length / total)))
             last = i == len(seg_len) - 1
             for j in range(n + (1 if last else 0)):
                 t = j / n

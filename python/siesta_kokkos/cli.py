@@ -12,7 +12,7 @@ Algorithm:
 
 Invariants:
     - Exit status 0: converged; 1: input or engine error; 2: SCF not converged; 3: ``--check`` found unused
-      keywords.
+      or repeated keywords.
 
 SIESTA/AE Mapping:
     ``siesta < input.fdf > output``.
@@ -76,10 +76,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     try:
         inp = read_fdf(args.input)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, IndexError) as exc:
         print(f"ERROR: cannot read {args.input}: {exc}")
         return 1
     calc = inp.calculation
+    for d in inp.duplicates:
+        print(f"WARNING: input keyword {d!r} is given more than once; the first value is used")
     if args.check:
         s = calc.settings
         print(f"check: {args.input}: {calc.structure.n_atoms} atoms, "
@@ -88,8 +90,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         for u in inp.unused:
             hint = inp.hints.get(u)
             print(f"WARNING: input keyword {u!r} was not used" + (f" ({hint})" if hint else ""))
-        print("check: OK" if not inp.unused else f"check: {len(inp.unused)} unused keyword(s)")
-        return 0 if not inp.unused else 3
+        n_bad = len(inp.unused) + len(inp.duplicates)
+        print("check: OK" if not n_bad else f"check: {len(inp.unused)} unused, {len(inp.duplicates)} repeated "
+              "keyword(s)")
+        return 0 if not n_bad else 3
     try:
         res = calc.run(bands=inp.band_path, threads=args.threads, profile=args.profile)
     except (EngineError, FileNotFoundError, ValueError) as exc:
