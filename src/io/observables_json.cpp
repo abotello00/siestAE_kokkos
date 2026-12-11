@@ -50,6 +50,7 @@ std::string to_backend_info_json(const core::BackendInfo& info) {
         {"has_blas", info.has_blas},
         {"has_fftw3", info.has_fftw3},
         {"has_dftd3", info.has_dftd3},
+        {"has_cusolver", info.has_cusolver},
     };
     return j.dump(2);
 }

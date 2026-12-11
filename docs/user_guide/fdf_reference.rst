@@ -126,6 +126,11 @@ Basis and accuracy
      - Where the grid density and potential matrix run (collinear spin, LDA/GGA): ``auto`` (the GPU on GPU
        builds when the batch orbitals fit the grid cache, else the host), ``host`` or ``device``. Python:
        ``grid_backend``
+   * - ``SK.EigenBackend``
+     - ``auto``
+     - Where the dense eigen-decompositions run: ``auto`` (cuSOLVER on the GPU in CUDA builds from 1024
+       orbitals, else LAPACK), ``host`` (LAPACK) or ``device`` (cuSOLVER at every size). Python:
+       ``eigen_backend``
    * - ``SK.EwaldEta``
      - automatic
      - Ewald splitting parameter of periodic cells in 1/Bohr. Results do not depend on it, only the cost of

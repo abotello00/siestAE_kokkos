@@ -463,6 +463,7 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
         {"grid_stream_num_chunks", p.grid_stream_num_chunks},
         {"grid_total_orbital_bytes", p.grid_total_orbital_bytes},
         {"grid_on_device", p.grid_on_device},
+        {"eigen_on_device", p.eigen_on_device},
     };
 }
 
@@ -726,8 +727,8 @@ void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opt
         "nspin", "electronic_temperature_k", "mixing_mode", "mixer_kind", "spin_mixing_mode",
         "w_base", "n_hist", "max_scf_iter", "dm_tol", "h_tol", "enable_annealing",
         "enable_symmetry", "l_hartree", "ewald_lmax", "relativistic_mode", "hartree_backend",
-        "grid_backend", "ewald_eta", "grid_tier", "xc_functional", "dispersion", "libxc_x_id",
-        "libxc_c_id",
+        "grid_backend", "eigen_backend", "ewald_eta", "grid_tier", "xc_functional", "dispersion",
+        "libxc_x_id", "libxc_c_id",
         // run options (here and in the run modes)
         "basis_tier", "kmesh", "use_recommended_defaults", "frozen_core", "frozen_core_electrons",
         "compute_forces_stress", "kshift", "net_charge", "energy_shift_ha", "energy_shift_tm_ha",

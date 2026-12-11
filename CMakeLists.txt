@@ -209,6 +209,13 @@ set(SIESTA_KOKKOS_BLAS_TARGET siesta_kokkos_blas)
 message(STATUS "siesta_kokkos LAPACK: ${_skk_lapack_libs}; CBLAS: ${SIESTA_KOKKOS_HAS_BLAS}; "
                "OpenBLAS thread control: ${SIESTA_KOKKOS_HAS_OPENBLAS}")
 
+# --- cuSOLVER (CUDA builds): dense eigen-decompositions on the GPU (eigen_backend) ---
+set(SIESTA_KOKKOS_HAS_CUSOLVER 0)
+if(Kokkos_ENABLE_CUDA OR KOKKOS_ENABLE_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    set(SIESTA_KOKKOS_HAS_CUSOLVER 1)
+endif()
+
 # --- Optional FFTW3 ---
 set(SIESTA_KOKKOS_HAS_FFTW3 0)
 find_path(FFTW3_INCLUDE_DIR
@@ -252,6 +259,7 @@ add_library(siesta_kokkos_core STATIC
     src/scf/controller.cpp
     src/scf/descriptors.cpp
     src/scf/driver.cpp
+    src/scf/dense_eigen_device.cpp
     src/scf/eigensolver.cpp
     src/scf/mixer.cpp
     src/species/basis_gen.cpp
@@ -284,6 +292,7 @@ target_compile_definitions(siesta_kokkos_core
         SIESTA_KOKKOS_CBLAS_ACCELERATE=${SIESTA_KOKKOS_CBLAS_ACCELERATE}
         SIESTA_KOKKOS_HAS_FFTW3=${SIESTA_KOKKOS_HAS_FFTW3}
         SIESTA_KOKKOS_HAS_DFTD3=${SIESTA_KOKKOS_HAS_DFTD3}
+        SIESTA_KOKKOS_HAS_CUSOLVER=${SIESTA_KOKKOS_HAS_CUSOLVER}
 )
 
 target_link_libraries(siesta_kokkos_core
@@ -304,6 +313,9 @@ if(SIESTA_KOKKOS_HAS_FFTW3)
 endif()
 if(SIESTA_KOKKOS_HAS_DFTD3)
     target_link_libraries(siesta_kokkos_core PUBLIC s-dftd3::s-dftd3)
+endif()
+if(SIESTA_KOKKOS_HAS_CUSOLVER)
+    target_link_libraries(siesta_kokkos_core PUBLIC CUDA::cusolver)
 endif()
 
 # --- CLI Runner ---

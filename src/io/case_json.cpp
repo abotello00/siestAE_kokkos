@@ -150,6 +150,31 @@ std::string to_string(core::GridBackend b) {
     return "auto";
 }
 
+std::string to_string(core::EigenBackend b) {
+    switch (b) {
+    case core::EigenBackend::Auto:
+        return "auto";
+    case core::EigenBackend::Host:
+        return "host";
+    case core::EigenBackend::Device:
+        return "device";
+    }
+    return "auto";
+}
+
+core::EigenBackend parse_eigen_backend(const std::string& s) {
+    if (s == "auto") {
+        return core::EigenBackend::Auto;
+    }
+    if (s == "host") {
+        return core::EigenBackend::Host;
+    }
+    if (s == "device") {
+        return core::EigenBackend::Device;
+    }
+    throw std::invalid_argument("Unknown eigen_backend: " + s);
+}
+
 core::GridBackend parse_grid_backend(const std::string& s) {
     if (s == "auto") {
         return core::GridBackend::Auto;
@@ -322,6 +347,10 @@ CaseInput parse_case_json_string(const std::string& json_text) {
         if (jc.contains("grid_backend")) {
             out.config.grid_backend = parse_grid_backend(jc.at("grid_backend").get<std::string>());
         }
+        if (jc.contains("eigen_backend")) {
+            out.config.eigen_backend =
+                parse_eigen_backend(jc.at("eigen_backend").get<std::string>());
+        }
         if (jc.contains("ewald_eta")) {
             out.config.ewald_eta = jc.at("ewald_eta").get<double>();
         }
@@ -390,6 +419,7 @@ std::string to_case_json_string(const CaseInput& input) {
         {"grid_tier", to_string(input.config.grid_tier)},
         {"hartree_backend", to_string(input.config.hartree_backend)},
         {"grid_backend", to_string(input.config.grid_backend)},
+        {"eigen_backend", to_string(input.config.eigen_backend)},
         {"ewald_eta", input.config.ewald_eta},
         {"xc_functional", to_string(input.config.xc_functional)},
         {"dispersion", to_string(input.config.dispersion)},

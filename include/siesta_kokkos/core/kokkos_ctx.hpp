@@ -118,6 +118,8 @@ struct BackendInfo {
     bool has_fftw3 = false;
     /// Whether \c simple-dftd3 is linked.
     bool has_dftd3 = false;
+    /// Whether cuSOLVER is linked (device eigensolver, CUDA builds).
+    bool has_cusolver = false;
 };
 
 /**

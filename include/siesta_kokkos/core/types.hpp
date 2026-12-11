@@ -61,6 +61,13 @@ enum class GridBackend : std::uint8_t {
     Device = 2 ///< One team per batch on the default execution space, atomic matrix accumulation.
 };
 
+/// Where the dense Kohn-Sham eigen-decompositions run.
+enum class EigenBackend : std::uint8_t {
+    Auto = 0,  ///< GPU (cuSOLVER) on CUDA builds for large problems, LAPACK otherwise.
+    Host = 1,  ///< LAPACK (dsyevd/zheevd) on the host.
+    Device = 2 ///< GPU (cuSOLVER) for every problem size on CUDA builds.
+};
+
 /// Execution space of the multipole Hartree point loops (OPEN_ISSUES C1/D1).
 enum class HartreeBackend : std::uint8_t {
     Auto = 0,  ///< Device on GPU builds, host (deterministic chunked loops) on CPU builds.
@@ -482,6 +489,8 @@ struct SCFConfig {
     HartreeBackend hartree_backend = HartreeBackend::Auto;
     /// Execution space of the grid density and potential matrix (nspin 1/2, LDA/GGA).
     GridBackend grid_backend = GridBackend::Auto;
+    /// Where the dense eigen-decompositions run (LAPACK or cuSOLVER).
+    EigenBackend eigen_backend = EigenBackend::Auto;
     /// Ewald splitting parameter \f$\eta\f$ in Bohr^-1 for periodic cells (0 = automatic).
     double ewald_eta = 0.0;
     /// Exchange-correlation functional.

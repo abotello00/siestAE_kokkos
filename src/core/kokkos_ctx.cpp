@@ -151,6 +151,9 @@ BackendInfo query_backend_info() {
 #if SIESTA_KOKKOS_HAS_DFTD3
     info.has_dftd3 = true;
 #endif
+#if SIESTA_KOKKOS_HAS_CUSOLVER
+    info.has_cusolver = true;
+#endif
     return info;
 }
 

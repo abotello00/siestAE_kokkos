@@ -144,6 +144,8 @@ struct SCFProfileTimings {
     /// Whether the grid density and potential matrix ran on the device (a device orbital copy was
     /// built).
     bool grid_on_device = false;
+    /// Whether the dense eigen-decompositions ran on the device (cuSOLVER).
+    bool eigen_on_device = false;
 };
 
 /**

@@ -212,6 +212,8 @@ class Settings:
             ``device`` [``auto``].
         grid_backend: Where the grid density and potential matrix run (collinear spin, LDA/GGA): ``auto``
             (the GPU on GPU builds when the orbitals fit the grid cache), ``host`` or ``device`` [``auto``].
+        eigen_backend: Where the dense eigen-decompositions run: ``auto`` (cuSOLVER on CUDA builds from 1024
+            orbitals, LAPACK otherwise), ``host`` (LAPACK) or ``device`` (cuSOLVER at every size) [``auto``].
         ewald_eta: Ewald splitting parameter of periodic cells in 1/Bohr; ``None`` selects it automatically
             [None]. Results do not depend on it; only the cost does.
         grid_cache_mb: Memory for caching the orbital values on the integration grid, in MiB; larger systems
@@ -256,6 +258,7 @@ class Settings:
     hartree_lmax: int | None = None
     hartree_backend: str = "auto"
     grid_backend: str = "auto"
+    eigen_backend: str = "auto"
     ewald_eta: float | None = None
     grid_cache_mb: int | None = None
 
@@ -299,6 +302,8 @@ class Settings:
             raise ValueError(f"unknown hartree_backend {self.hartree_backend!r}; use auto, host or device")
         if self.grid_backend.lower() not in ("auto", "host", "device"):
             raise ValueError(f"unknown grid_backend {self.grid_backend!r}; use auto, host or device")
+        if self.eigen_backend.lower() not in ("auto", "host", "device"):
+            raise ValueError(f"unknown eigen_backend {self.eigen_backend!r}; use auto, host or device")
         if self.ewald_eta is not None and not self.ewald_eta > 0.0:
             raise ValueError("ewald_eta must be positive (or None for the automatic choice)")
         if self.grid_cache_mb is not None and int(self.grid_cache_mb) < 1:
@@ -389,6 +394,8 @@ class Settings:
             cfg["hartree_backend"] = self.hartree_backend.lower()
         if self.grid_backend.lower() != "auto":
             cfg["grid_backend"] = self.grid_backend.lower()
+        if self.eigen_backend.lower() != "auto":
+            cfg["eigen_backend"] = self.eigen_backend.lower()
         if self.ewald_eta is not None:
             cfg["ewald_eta"] = float(self.ewald_eta)
         return cfg

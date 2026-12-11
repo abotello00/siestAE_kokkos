@@ -279,6 +279,17 @@ public:
     [[nodiscard]] EigenSolveResult solve(const std::vector<double>& h_sparse, int nspin,
                                          double n_electrons, double temp_k) const;
 
+    /// Where the dense eigen-decompositions run (R-E2 follow-up): \c Auto uses the GPU (cuSOLVER)
+    /// on CUDA builds for dimensions of at least \c kDeviceEigenMinDim, \c Device for every
+    /// dimension, \c Host always LAPACK. Without cuSOLVER everything stays on LAPACK.
+    void set_backend(core::EigenBackend backend) noexcept { backend_ = backend; }
+
+    /// Smallest problem dimension diagonalised on the GPU under \c EigenBackend::Auto.
+    static constexpr int kDeviceEigenMinDim = 1024;
+
+    /// Whether a problem of dimension \p dim is diagonalised on the device.
+    [[nodiscard]] bool uses_device_eigen(int dim) const noexcept;
+
     /// Smallest reciprocal condition number of \f$S(\mathbf{k})\f$ over the prepared k-points
     /// (OPEN_ISSUES A11: near-linear dependence of large bases); 1 before \c prepare().
     [[nodiscard]] double min_overlap_rcond() const noexcept {
@@ -309,6 +320,7 @@ public:
     }
 
 private:
+    core::EigenBackend backend_ = core::EigenBackend::Auto;
     bool is_prepared_ = false;
     core::Structure structure_;
     core::BasisData basis_;

@@ -5,6 +5,7 @@
  */
 
 #include "siesta_kokkos/scf/eigensolver.hpp"
+#include "dense_eigen_device.hpp"
 #include "siesta_kokkos/core/constants.hpp"
 #include "siesta_kokkos/core/kokkos_ctx.hpp"
 
@@ -123,6 +124,25 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
     if (info != 0) {
         throw std::runtime_error("LAPACK zheevd diagonalization failed.");
     }
+}
+
+/// Eigen-decomposition on the device (cuSOLVER) when \p device, else LAPACK.
+void dense_eig(int n, double* a, std::vector<double>& w, bool device) {
+    if (!device) {
+        lapack_dsyevd(n, a, w);
+        return;
+    }
+    w.assign(static_cast<std::size_t>(n), 0.0);
+    detail::device_syevd(n, a, w.data());
+}
+
+void dense_eig(int n, std::complex<double>* a, std::vector<double>& w, bool device) {
+    if (!device) {
+        lapack_zheevd(n, a, w);
+        return;
+    }
+    w.assign(static_cast<std::size_t>(n), 0.0);
+    detail::device_heevd(n, a, w.data());
 }
 
 /// Distinct lattice translations of the CSR edges and, per edge, the index of its translation.
@@ -379,7 +399,9 @@ template <> struct Dense<double> {
         const double one = 1.0;
         dtrsm_(side, "L", trans, "N", &m, &n, &one, l, &ldl, b, &ldb);
     }
-    static void eig(int n, double* a, std::vector<double>& w) { lapack_dsyevd(n, a, w); }
+    static void eig(int n, double* a, std::vector<double>& w, bool device) {
+        dense_eig(n, a, w, device);
+    }
 };
 
 template <> struct Dense<std::complex<double>> {
@@ -424,7 +446,9 @@ template <> struct Dense<std::complex<double>> {
         ztrsm_(side, "L", trans, "N", &m, &n, reinterpret_cast<const double*>(&one),
                reinterpret_cast<const double*>(l), &ldl, reinterpret_cast<double*>(b), &ldb);
     }
-    static void eig(int n, C* a, std::vector<double>& w) { lapack_zheevd(n, a, w); }
+    static void eig(int n, C* a, std::vector<double>& w, bool device) {
+        dense_eig(n, a, w, device);
+    }
 };
 
 /// Replace a square column-major matrix by its Hermitian part.
@@ -502,7 +526,7 @@ template <class T>
 void frozen_core_solve(int dim, std::vector<T> h, const std::vector<int>& vi,
                        const std::vector<int>& ci, const T* sinv, const T* z, const T* chol,
                        std::vector<double>& evals, std::vector<T>& c, std::vector<T>& g,
-                       std::vector<T>& wcc, double& tr_core) {
+                       std::vector<T>& wcc, double& tr_core, bool device_eig) {
     const auto du = static_cast<std::size_t>(dim);
     const int nv = static_cast<int>(vi.size());
     const int nc = static_cast<int>(ci.size());
@@ -533,7 +557,7 @@ void frozen_core_solve(int dim, std::vector<T> h, const std::vector<int>& vi,
     Dense<T>::trsm("L", "N", nv, nv, chol, nv, hr.data(), nv);
     Dense<T>::trsm("R", Dense<T>::kAdj, nv, nv, chol, nv, hr.data(), nv);
     hermitize(nv, hr);
-    Dense<T>::eig(nv, hr.data(), evals);
+    Dense<T>::eig(nv, hr.data(), evals, device_eig);
     Dense<T>::trsm("L", Dense<T>::kAdj, nv, nv, chol, nv, hr.data(), nv);
     // c = (x; -Z x).
     std::vector<T> zx(ncu * nvu);
@@ -842,6 +866,21 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
     is_prepared_ = true;
 }
 
+bool LapackEigenSolver::uses_device_eigen(int dim) const noexcept {
+    if (!detail::device_eigen_available()) {
+        return false;
+    }
+    switch (backend_) {
+    case core::EigenBackend::Host:
+        return false;
+    case core::EigenBackend::Device:
+        return dim > 0;
+    case core::EigenBackend::Auto:
+        return dim >= kDeviceEigenMinDim;
+    }
+    return false;
+}
+
 EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, int nspin,
                                           double n_electrons, double temp_k) const {
     if (!is_prepared_) {
@@ -917,8 +956,11 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
     // (spin, k) solves (R-E7): independent, so with single-threaded LAPACK (dim below
     // kThreadedLapackMinDim) they run in parallel instead of one after another on one thread.
     // Every job writes only its own SolvedState; the band range is taken afterwards.
+    // Large problems on CUDA builds diagonalise on the GPU (cuSOLVER; eigen_backend), one after
+    // another: device calls are not made from host parallel regions.
+    const bool device_eig = uses_device_eigen(dim);
     const std::size_t n_jobs = static_cast<std::size_t>(n_blk) * nk;
-    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(dim) == 1;
+    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(dim) == 1 && !device_eig;
     const auto run_jobs = [&](const auto& job) {
         if (!parallel_jobs) {
             for (std::size_t j = 0; j < n_jobs; ++j) {
@@ -1006,7 +1048,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                 const auto chol2 = spinor_block(n_v, n_v, chol1.data());
                 frozen_core_solve(dim, std::move(h_2n), vi_nc, ci_nc, st.sinv_spinor.data(),
                                   z2.data(), chol2.data(), st.evals, st.c_cplx, st.g_cplx,
-                                  st.wcc_cplx, st.tr_core);
+                                  st.wcc_cplx, st.tr_core, device_eig);
                 return;
             }
 
@@ -1088,7 +1130,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     }
                 }
             }
-            lapack_zheevd(dim, h_2n.data(), st.evals);
+            dense_eig(dim, h_2n.data(), st.evals, device_eig);
 
             if (pk.use_cholesky) {
                 ztrsm_("L", "L", "C", "N", &n, &dim, z_one,
@@ -1131,7 +1173,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
                                       pk.fc_sinv_real.data(), pk.fc_z_real.data(),
                                       pk.chol_real.data(), st.evals, st.c_real, st.g_real,
-                                      st.wcc_real, st.tr_core);
+                                      st.wcc_real, st.tr_core, device_eig);
                 } else {
                     std::vector<std::complex<double>> h_mat;
                     assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
@@ -1139,7 +1181,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
                                       pk.fc_sinv_cplx.data(), pk.fc_z_cplx.data(),
                                       pk.chol_cplx.data(), st.evals, st.c_cplx, st.g_cplx,
-                                      st.wcc_cplx, st.tr_core);
+                                      st.wcc_cplx, st.tr_core, device_eig);
                 }
                 return;
             }
@@ -1183,7 +1225,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                         h_mat[j + i * n] = avg;
                     }
                 }
-                lapack_dsyevd(n, h_mat.data(), st.evals);
+                dense_eig(n, h_mat.data(), st.evals, device_eig);
                 if (pk.use_cholesky) {
                     dtrsm_("L", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
                            &n);
@@ -1245,7 +1287,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                         }
                     }
                 }
-                lapack_zheevd(n, h_mat.data(), st.evals);
+                dense_eig(n, h_mat.data(), st.evals, device_eig);
                 if (pk.use_cholesky) {
                     ztrsm_("L", "L", "C", "N", &n, &n, z_one,
                            reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,

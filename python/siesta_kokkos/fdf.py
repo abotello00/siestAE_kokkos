@@ -404,7 +404,8 @@ def read_fdf_text(text: str, base_dir: Path | None = None) -> FdfInput:
         ("DM.MixingWeight", "mixing_weight", float), ("SCF.Mixer.History", "mixing_history", int),
         ("DM.NumberPulay", "mixing_history", int), ("NetCharge", "net_charge", float),
         ("SK.HartreeLmax", "hartree_lmax", int), ("SK.HartreeBackend", "hartree_backend", str),
-        ("SK.GridBackend", "grid_backend", str), ("SK.EwaldEta", "ewald_eta", float),
+        ("SK.GridBackend", "grid_backend", str), ("SK.EigenBackend", "eigen_backend", str),
+        ("SK.EwaldEta", "ewald_eta", float),
         ("SK.GridCacheMB", "grid_cache_mb", int),
     ):
         if (sval := fdf.get(lab)) is not None:

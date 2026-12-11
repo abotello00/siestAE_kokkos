@@ -1,5 +1,6 @@
 #include "siesta_kokkos/core/concepts.hpp"
 #include "siesta_kokkos/core/constants.hpp"
+#include "siesta_kokkos/core/kokkos_ctx.hpp"
 #include "siesta_kokkos/integrals/neighbor_list.hpp"
 #include "siesta_kokkos/integrals/two_center.hpp"
 #include "siesta_kokkos/scf/controller.hpp"
@@ -351,4 +352,44 @@ TEST_CASE("Device grid cache only for runs the device kernels cover (R-U3)", "[s
     const auto mgga = driver.run(h_atom, cfg, opts);
     REQUIRE_FALSE(mgga.profile.grid_on_device);
     REQUIRE(std::isfinite(mgga.observables.final_post_scf_free_e));
+}
+
+TEST_CASE("Device eigensolver (cuSOLVER) reproduces LAPACK", "[scf][driver][device][eigen]") {
+    // Periodic Si-2 with a 2x2x2 mesh: real and complex k-points. On builds without cuSOLVER the
+    // device request falls back to LAPACK and the runs are identical.
+    Structure si;
+    si.pbc = {true, true, true};
+    const double a = 10.26;
+    si.cell = {0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0, 0.5 * a, 0.5 * a, 0.5 * a, 0.0};
+    si.positions = {{0.0, 0.0, 0.0}, {0.25 * a, 0.25 * a, 0.25 * a}};
+    si.species_indices = {0, 0};
+    si.atomic_numbers = {14, 14};
+    si.species_labels = {"Si"};
+
+    SCFDriver driver;
+    SCFRunOptions opts;
+    opts.basis_options.tier = BasisTier::SZ;
+    opts.kmesh = {2, 2, 2};
+    opts.compute_forces_stress = true;
+    SCFConfig cfg;
+    cfg.grid_tier = GridTier::Light;
+    cfg.enable_symmetry = false;
+    cfg.max_scf_iter = 40;
+
+    cfg.eigen_backend = EigenBackend::Host;
+    const auto host = driver.run(si, cfg, opts);
+    cfg.eigen_backend = EigenBackend::Device;
+    const auto dev = driver.run(si, cfg, opts);
+    REQUIRE(host.state.outcome == SCFOutcome::Converged);
+    REQUIRE(dev.state.outcome == SCFOutcome::Converged);
+    REQUIRE_FALSE(host.profile.eigen_on_device);
+    REQUIRE(dev.profile.eigen_on_device == query_backend_info().has_cusolver);
+    REQUIRE(std::abs(dev.observables.final_post_scf_free_e -
+                     host.observables.final_post_scf_free_e) <= 1.0e-9);
+    for (std::size_t ia = 0; ia < 2; ++ia) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            REQUIRE(std::abs(dev.observables.forces[ia][c] - host.observables.forces[ia][c]) <=
+                    1.0e-7);
+        }
+    }
 }

@@ -430,6 +430,13 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     t0 = Clock::now();
     LapackEigenSolver eigensolver;
+    eigensolver.set_backend(eff_cfg.eigen_backend);
+    prof.eigen_on_device = eigensolver.uses_device_eigen(
+        (eff_cfg.nspin == 4 || eff_cfg.nspin == 8) ? 2 * basis.n_orb : basis.n_orb);
+    if (eff_cfg.eigen_backend == core::EigenBackend::Device && !prof.eigen_on_device) {
+        std::cerr << "siesta_kokkos: warning: eigen_backend \"device\" requested, but this build "
+                     "has no device eigensolver (CUDA with cuSOLVER); using LAPACK\n";
+    }
     eigensolver.prepare(structure, basis, pattern, tc_der.overlap, kgrid);
     prof.eigensolver_prepare_s += elapsed_s(t0);
 
