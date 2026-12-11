@@ -22,7 +22,9 @@ Requirements
      - On macOS: ``brew install libomp``
    * - BLAS/LAPACK
      -
-     - OpenBLAS recommended (``brew install openblas``, or ``conda install -c conda-forge openblas``)
+     - Required. OpenBLAS recommended (``brew install openblas``, ``apt install libopenblas-dev``, or
+       ``conda install -c conda-forge openblas``; ``OPENBLAS_ROOT`` for other places). Other LAPACKs through
+       ``-DBLA_VENDOR=...`` (``Intel10_64lp_seq`` for MKL, ``Apple`` for Accelerate)
    * - spglib
      - 2.x
      - crystal and magnetic symmetry
@@ -36,7 +38,8 @@ Requirements
      - 3.11+
      - with ``numpy``; ``matplotlib`` and ``scipy`` for the tutorials
 
-Kokkos 4.5, Catch2 and nlohmann_json are vendored in ``_deps/`` (or fetched by CMake on first configure).
+Kokkos 4.5, Catch2 and nlohmann_json are fetched by CMake on first configure into ``_deps/``, shared by all
+build presets (``-DSIESTA_KOKKOS_DEPS_DIR=...`` puts them elsewhere, e.g. for a read-only source tree).
 
 Building the engine
 -------------------

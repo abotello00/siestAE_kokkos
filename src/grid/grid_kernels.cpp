@@ -11,9 +11,7 @@
 
 #include <Kokkos_Core.hpp>
 
-#if SIESTA_KOKKOS_HAS_BLAS
-#include <cblas.h>
-#endif
+#include "../core/cblas_header.hpp"
 
 #include <algorithm>
 #include <array>

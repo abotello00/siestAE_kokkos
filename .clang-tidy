@@ -7,6 +7,7 @@ Checks: >-
   -modernize-use-trailing-return-type,
   -bugprone-easily-swappable-parameters,
   -modernize-avoid-c-arrays
-HeaderFilterRegex: 'siesta_kokkos/(include|src|apps)/.*'
+# The project's headers (include/siesta_kokkos and the private ones under src/), whatever the checkout is called
+HeaderFilterRegex: '(/include/siesta_kokkos/|/src/(core|grid|hartree|integrals|io|observables|scf|species|symmetry|xc)/)'
 WarningsAsErrors: ''
 FormatStyle: file

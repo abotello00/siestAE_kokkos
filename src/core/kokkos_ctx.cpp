@@ -19,9 +19,7 @@ extern "C" {
 #include <xc.h>
 #endif
 
-#if SIESTA_KOKKOS_HAS_BLAS
-#include <cblas.h>
-#endif
+#include "cblas_header.hpp"
 
 #if defined(KOKKOS_ENABLE_OPENMP)
 #include <omp.h>

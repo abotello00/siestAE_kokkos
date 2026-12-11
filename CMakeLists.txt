@@ -12,7 +12,31 @@ include(FetchContent)
 option(SIESTA_KOKKOS_USE_LIBXC "Link against external Libxc if available" ON)
 option(SIESTA_KOKKOS_BUILD_TESTS "Build Catch2 C++ unit tests" ON)
 
-set(_SIESTA_KOKKOS_DEPS_SRC "${CMAKE_SOURCE_DIR}/_deps")
+# Kokkos, nlohmann_json and Catch2 sources are fetched once into a directory shared by all build presets
+# (logs/DECISIONS.md); scripts/snellius/configure_gpu.sh takes nvcc_wrapper from it before configuring.
+# Point it elsewhere for a read-only source tree (R-U4).
+set(SIESTA_KOKKOS_DEPS_DIR "${PROJECT_SOURCE_DIR}/_deps" CACHE PATH
+    "Directory for the fetched Kokkos, nlohmann_json and Catch2 sources")
+set(_SIESTA_KOKKOS_DEPS_SRC "${SIESTA_KOKKOS_DEPS_DIR}")
+
+# AppleClang has no OpenMP runtime: use Homebrew's libomp (/opt/homebrew on Apple Silicon, /usr/local on
+# Intel) unless OpenMP_CXX_FLAGS is given (R-U4).
+if(APPLE AND Kokkos_ENABLE_OPENMP AND NOT OpenMP_CXX_FLAGS)
+    set(_libomp_hints "$ENV{HOMEBREW_PREFIX}/opt/libomp" "/opt/homebrew/opt/libomp" "/usr/local/opt/libomp")
+    find_path(SIESTA_KOKKOS_LIBOMP_INCLUDE_DIR NAMES omp.h HINTS ${_libomp_hints} PATH_SUFFIXES include
+              NO_DEFAULT_PATH)
+    find_library(SIESTA_KOKKOS_LIBOMP_LIBRARY NAMES omp HINTS ${_libomp_hints} PATH_SUFFIXES lib
+                 NO_DEFAULT_PATH)
+    if(SIESTA_KOKKOS_LIBOMP_INCLUDE_DIR AND SIESTA_KOKKOS_LIBOMP_LIBRARY)
+        set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${SIESTA_KOKKOS_LIBOMP_INCLUDE_DIR}" CACHE STRING
+            "OpenMP flags (Homebrew libomp)")
+        set(OpenMP_CXX_LIB_NAMES "omp" CACHE STRING "OpenMP libraries")
+        set(OpenMP_omp_LIBRARY "${SIESTA_KOKKOS_LIBOMP_LIBRARY}" CACHE FILEPATH "Homebrew libomp")
+    else()
+        message(FATAL_ERROR "Kokkos_ENABLE_OPENMP on macOS needs Homebrew libomp (brew install libomp) or "
+                            "OpenMP_CXX_FLAGS / OpenMP_CXX_LIB_NAMES / OpenMP_omp_LIBRARY")
+    endif()
+endif()
 
 # --- Kokkos 4.x ---
 find_package(Kokkos 4.0 QUIET)
@@ -96,41 +120,94 @@ if(SIESTA_KOKKOS_USE_LIBXC)
         endif()
     endif()
     # The XC kernel test compares the native kernels with Libxc to 1e-14; Libxc 7.1 changed PBE
-    # v_sigma at very low density by ~1e-13 relative (OPEN_ISSUES B6), so the test suite expects 7.0.
+    # v_sigma at very low density by ~1e-13 relative and zeroes r2SCAN v_tau in an empty spin channel
+    # (OPEN_ISSUES B6), so the test suite expects 7.0.
     if(SIESTA_KOKKOS_HAS_LIBXC AND Libxc_VERSION AND Libxc_VERSION VERSION_GREATER_EQUAL 7.1)
-        message(WARNING "Libxc ${Libxc_VERSION} found: results are fine, but one point of the 1e-14 "
-                        "Libxc parity test (test_xc.cpp) fails with Libxc >= 7.1. Use Libxc 7.0.x "
+        message(WARNING "Libxc ${Libxc_VERSION} found: results are fine, but two Libxc comparisons in "
+                        "test_xc.cpp fail with Libxc >= 7.1 (one point of the 1e-14 PBE test, and the "
+                        "r2SCAN empty-spin-channel check, where 7.1 sets v_tau to zero). Use Libxc 7.0.x "
                         "to run the test suite.")
     endif()
 endif()
 
 # --- BLAS / LAPACK ---
+# LAPACK is required. OpenBLAS is preferred ($OPENBLAS_ROOT, Homebrew, then the system or conda paths, e.g.
+# Debian/Ubuntu libopenblas-dev): its thread count is pinned inside OpenMP regions (ScopedBlasThreads), which
+# avoids N x N oversubscription. Otherwise any LAPACK that CMake finds is used (BLA_VENDOR selects one, e.g.
+# Intel10_64lp_seq for MKL or Apple for Accelerate). The CBLAS header (cblas.h, mkl_cblas.h or Accelerate)
+# is optional: without it the grid kernels use plain loops (R-U4).
+include(CheckCXXSourceCompiles)
 set(SIESTA_KOKKOS_HAS_BLAS 0)
 set(SIESTA_KOKKOS_HAS_OPENBLAS 0)
-find_path(OPENBLAS_INCLUDE_DIR
-    NAMES cblas.h
-    PATHS "$ENV{OPENBLAS_ROOT}/include" "/usr/local/opt/openblas/include" "/opt/homebrew/opt/openblas/include"
-    NO_DEFAULT_PATH
-)
-find_library(OPENBLAS_LIBRARY
-    NAMES openblas
-    PATHS "$ENV{OPENBLAS_ROOT}/lib" "/usr/local/opt/openblas/lib" "/opt/homebrew/opt/openblas/lib"
-    NO_DEFAULT_PATH
-)
-if(OPENBLAS_INCLUDE_DIR AND OPENBLAS_LIBRARY)
-    add_library(siesta_kokkos_blas INTERFACE)
-    target_include_directories(siesta_kokkos_blas SYSTEM INTERFACE "${OPENBLAS_INCLUDE_DIR}")
-    target_link_libraries(siesta_kokkos_blas INTERFACE "${OPENBLAS_LIBRARY}")
-    set(SIESTA_KOKKOS_HAS_BLAS 1)
-    set(SIESTA_KOKKOS_HAS_OPENBLAS 1)
-    set(SIESTA_KOKKOS_BLAS_TARGET siesta_kokkos_blas)
-else()
-    find_package(LAPACK QUIET)
-    if(LAPACK_FOUND)
-        set(SIESTA_KOKKOS_HAS_BLAS 1)
-        set(SIESTA_KOKKOS_BLAS_TARGET LAPACK::LAPACK)
+set(SIESTA_KOKKOS_CBLAS_MKL 0)
+set(SIESTA_KOKKOS_CBLAS_ACCELERATE 0)
+set(_skk_lapack_libs "")
+set(_skk_cblas_include "")
+set(_openblas_hints "$ENV{OPENBLAS_ROOT}" "${OPENBLAS_ROOT}" "/opt/homebrew/opt/openblas" "/usr/local/opt/openblas")
+set(_openblas_suffixes openblas-pthread openblas-openmp openblas)
+# On macOS the SDK's vecLib framework also has a cblas.h; it must not stand in for OpenBLAS's header.
+set(_skk_saved_find_framework "${CMAKE_FIND_FRAMEWORK}")
+set(CMAKE_FIND_FRAMEWORK NEVER)
+if(NOT BLA_VENDOR OR BLA_VENDOR MATCHES "OpenBLAS")
+    find_library(OPENBLAS_LIBRARY NAMES openblas HINTS ${_openblas_hints} PATH_SUFFIXES lib lib64
+                 PATHS ENV LD_LIBRARY_PATH)
+    if(NOT OPENBLAS_LIBRARY)
+        find_library(OPENBLAS_LIBRARY NAMES openblas PATH_SUFFIXES ${_openblas_suffixes})
     endif()
 endif()
+if(OPENBLAS_LIBRARY)
+    get_filename_component(_openblas_libdir "${OPENBLAS_LIBRARY}" DIRECTORY)
+    find_path(OPENBLAS_INCLUDE_DIR NAMES cblas.h
+              HINTS ${_openblas_hints} "${_openblas_libdir}/.." "${_openblas_libdir}/../.."
+              PATH_SUFFIXES include include/openblas ${_openblas_suffixes})
+    set(CMAKE_REQUIRED_LIBRARIES "${OPENBLAS_LIBRARY}")
+    check_cxx_source_compiles("
+        extern \"C\" void dsyevd_(const char*, const char*, const int*, double*, const int*, double*, double*,
+                                  const int*, int*, const int*, int*);
+        extern \"C\" void openblas_set_num_threads(int);
+        int main() { openblas_set_num_threads(1); dsyevd_(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                     nullptr, nullptr, nullptr, nullptr, nullptr); return 0; }" SIESTA_KOKKOS_OPENBLAS_HAS_LAPACK)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    set(_skk_lapack_libs "${OPENBLAS_LIBRARY}")
+    set(SIESTA_KOKKOS_HAS_OPENBLAS 1)
+    if(OPENBLAS_INCLUDE_DIR)
+        set(_skk_cblas_include "${OPENBLAS_INCLUDE_DIR}")
+        set(SIESTA_KOKKOS_HAS_BLAS 1)
+    endif()
+endif()
+if(NOT SIESTA_KOKKOS_HAS_OPENBLAS OR NOT SIESTA_KOKKOS_OPENBLAS_HAS_LAPACK)
+    find_package(LAPACK)
+    if(NOT LAPACK_FOUND)
+        message(FATAL_ERROR "LAPACK not found. Install OpenBLAS (brew install openblas, apt install "
+                            "libopenblas-dev, conda install openblas) and set OPENBLAS_ROOT if needed, or "
+                            "choose a vendor with -DBLA_VENDOR=... (Intel10_64lp_seq, Apple, ...)")
+    endif()
+    list(APPEND _skk_lapack_libs ${LAPACK_LIBRARIES})
+    if(NOT SIESTA_KOKKOS_HAS_BLAS)
+        if(APPLE AND LAPACK_LIBRARIES MATCHES "Accelerate")
+            set(SIESTA_KOKKOS_CBLAS_ACCELERATE 1)
+            set(SIESTA_KOKKOS_HAS_BLAS 1)
+        else()
+            find_path(CBLAS_INCLUDE_DIR NAMES cblas.h mkl_cblas.h HINTS "$ENV{MKLROOT}" PATH_SUFFIXES include)
+            if(CBLAS_INCLUDE_DIR)
+                set(_skk_cblas_include "${CBLAS_INCLUDE_DIR}")
+                set(SIESTA_KOKKOS_HAS_BLAS 1)
+                if(NOT EXISTS "${CBLAS_INCLUDE_DIR}/cblas.h")
+                    set(SIESTA_KOKKOS_CBLAS_MKL 1)
+                endif()
+            endif()
+        endif()
+    endif()
+endif()
+set(CMAKE_FIND_FRAMEWORK "${_skk_saved_find_framework}")
+add_library(siesta_kokkos_blas INTERFACE)
+target_link_libraries(siesta_kokkos_blas INTERFACE ${_skk_lapack_libs})
+if(_skk_cblas_include)
+    target_include_directories(siesta_kokkos_blas SYSTEM INTERFACE "${_skk_cblas_include}")
+endif()
+set(SIESTA_KOKKOS_BLAS_TARGET siesta_kokkos_blas)
+message(STATUS "siesta_kokkos LAPACK: ${_skk_lapack_libs}; CBLAS: ${SIESTA_KOKKOS_HAS_BLAS}; "
+               "OpenBLAS thread control: ${SIESTA_KOKKOS_HAS_OPENBLAS}")
 
 # --- Optional FFTW3 ---
 set(SIESTA_KOKKOS_HAS_FFTW3 0)
@@ -203,6 +280,8 @@ target_compile_definitions(siesta_kokkos_core
         SIESTA_KOKKOS_HAS_LIBXC=${SIESTA_KOKKOS_HAS_LIBXC}
         SIESTA_KOKKOS_HAS_BLAS=${SIESTA_KOKKOS_HAS_BLAS}
         SIESTA_KOKKOS_HAS_OPENBLAS=${SIESTA_KOKKOS_HAS_OPENBLAS}
+        SIESTA_KOKKOS_CBLAS_MKL=${SIESTA_KOKKOS_CBLAS_MKL}
+        SIESTA_KOKKOS_CBLAS_ACCELERATE=${SIESTA_KOKKOS_CBLAS_ACCELERATE}
         SIESTA_KOKKOS_HAS_FFTW3=${SIESTA_KOKKOS_HAS_FFTW3}
         SIESTA_KOKKOS_HAS_DFTD3=${SIESTA_KOKKOS_HAS_DFTD3}
 )
@@ -219,9 +298,7 @@ endif()
 if(SIESTA_KOKKOS_HAS_LIBXC)
     target_link_libraries(siesta_kokkos_core PUBLIC ${SIESTA_KOKKOS_LIBXC_TARGET})
 endif()
-if(SIESTA_KOKKOS_HAS_BLAS)
-    target_link_libraries(siesta_kokkos_core PUBLIC ${SIESTA_KOKKOS_BLAS_TARGET})
-endif()
+target_link_libraries(siesta_kokkos_core PUBLIC ${SIESTA_KOKKOS_BLAS_TARGET})
 if(SIESTA_KOKKOS_HAS_FFTW3)
     target_link_libraries(siesta_kokkos_core PUBLIC ${SIESTA_KOKKOS_FFTW3_TARGET})
 endif()

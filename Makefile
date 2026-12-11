@@ -3,8 +3,9 @@
 PY          := .venv/bin/python
 PYTEST      := $(PY) -m pytest
 REPORTS     := reports
-LLVM_BIN    := /usr/local/opt/llvm/bin
+LLVM_BIN    := $(firstword $(wildcard /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin))
 CLANG_FMT   := $(shell if [ -x $(LLVM_BIN)/clang-format ]; then echo $(LLVM_BIN)/clang-format; else command -v clang-format; fi)
+SPGLIB_INC  := $(firstword $(wildcard $(SPGLIB_ROOT)/include /opt/homebrew/opt/spglib/include /usr/local/opt/spglib/include))
 CLANG_TIDY  := $(shell if [ -x $(LLVM_BIN)/clang-tidy ]; then echo $(LLVM_BIN)/clang-tidy; else command -v clang-tidy; fi)
 CPP_SOURCES := $(shell find include src apps tests/cpp -type f \( -name '*.hpp' -o -name '*.cpp' \) | sort)
 TIDY_SRCS   := $(shell find src apps -type f -name '*.cpp' | sort)
@@ -34,7 +35,7 @@ format:
 
 lint:
 	$(CLANG_FMT) --dry-run --Werror $(CPP_SOURCES)
-	$(CLANG_TIDY) --quiet -p build/cpu-serial --extra-arg=-I/usr/local/opt/spglib/include $(TIDY_SRCS)
+	$(CLANG_TIDY) --quiet -p build/cpu-serial $(addprefix --extra-arg=-I,$(SPGLIB_INC)) $(TIDY_SRCS)
 	$(PY) -m ruff check python kg tests
 	$(PY) -m mypy python kg
 

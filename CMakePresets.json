@@ -23,23 +23,20 @@
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/cpu-serial",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_BUILD_TYPE": "Release",
         "Kokkos_ENABLE_SERIAL": "ON",
         "Kokkos_ENABLE_OPENMP": "OFF"
       }
     },
     {
       "name": "cpu-openmp",
-      "displayName": "CPU OpenMP (Kokkos::OpenMP), macOS/Homebrew libomp",
+      "displayName": "CPU OpenMP (Kokkos::OpenMP), macOS with Homebrew libomp (Intel or Apple Silicon)",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/cpu-openmp",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_BUILD_TYPE": "Release",
         "Kokkos_ENABLE_SERIAL": "ON",
-        "Kokkos_ENABLE_OPENMP": "ON",
-        "OpenMP_CXX_FLAGS": "-Xpreprocessor -fopenmp -I/usr/local/opt/libomp/include",
-        "OpenMP_CXX_LIB_NAMES": "omp",
-        "OpenMP_omp_LIBRARY": "/usr/local/opt/libomp/lib/libomp.dylib"
+        "Kokkos_ENABLE_OPENMP": "ON"
       },
       "condition": {
         "type": "equals",
@@ -58,7 +55,7 @@
         "rhs": "Linux"
       },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_BUILD_TYPE": "Release",
         "Kokkos_ENABLE_SERIAL": "ON",
         "Kokkos_ENABLE_OPENMP": "ON"
       }

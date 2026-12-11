@@ -36,9 +36,10 @@ The pressure changes with the grid
 
 Γ-centred k-meshes converge slowly
    For fcc and diamond lattices use shifted meshes (``kshift=(0.5, 0.5, 0.5)``, fourth column of
-   ``kgrid.MonkhorstPack``).
+   ``kgrid.MonkhorstPack``; the default for even meshes). Hexagonal lattices need a Gamma-centred mesh in the
+   plane, which the default keeps.
 
-A test fails with Libxc 7.1
+Two tests fail with Libxc 7.1
    ``test_xc.cpp`` compares the native kernels with Libxc to 1e-14; Libxc 7.1.2 changed PBE ``v_sigma`` at very
-   low density (1e-10) by a relative 1e-13, so that one comparison fails. Results are unaffected; use Libxc 7.0
-   to run the test suite.
+   low density (1e-10) by a relative 1e-13, and sets the r2SCAN ``v_tau`` of an empty spin channel to zero, so
+   these two comparisons fail. Results are unaffected; use Libxc 7.0 to run the test suite.

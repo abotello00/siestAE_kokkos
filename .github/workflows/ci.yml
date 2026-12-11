@@ -1,7 +1,8 @@
-# Continuous integration: lint and type checks, documentation build, and publication of the documentation on
-# GitHub Pages (main only). The physics tests need the compiled engine, Libxc, spglib and the external reference
-# fixtures, so they run locally with `make check` (see README.md). The tutorial notebooks are committed already
-# executed (`make tutorials`), so the documentation build does not run any calculation.
+# Continuous integration: lint and type checks; the C++ engine built on Ubuntu (OpenBLAS, spglib, Libxc 7.0) with
+# its Catch2 unit tests and the Python interface tests; documentation build and publication on GitHub Pages
+# (main only). The parity tests against external codes (PySCF, SIESTA, QE, ACWF) need machine-local reference
+# binaries and caches, so they run locally with `make check` (see README.md). The tutorial notebooks are committed
+# already executed (`make tutorials`), so the documentation build does not run any calculation.
 #
 # One-time repository setting: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
 name: CI
@@ -18,6 +19,7 @@ permissions:
 env:
   PYTHON_VERSION: "3.11"
   DOXYGEN_VERSION: "1.14.0"   # 1.18.0 segfaults on this tree (OPEN_ISSUES E10); the Doxyfile treats warnings as errors
+  LIBXC_VERSION: "7.0.0"      # the 1e-14 Libxc parity test expects 7.0 (Libxc 7.1 changed PBE v_sigma, OPEN_ISSUES B6)
 
 jobs:
   checks:
@@ -38,6 +40,64 @@ jobs:
           python -m pip install -e . --no-deps
       - run: python -m ruff check python kg tests
       - run: python -m mypy python kg
+
+  cpp:
+    name: C++ engine and tests (Ubuntu, OpenMP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libopenblas-dev libsymspg-dev libfftw3-dev
+      - name: Cache Libxc ${{ env.LIBXC_VERSION }}
+        id: libxc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/libxc
+          key: libxc-${{ env.LIBXC_VERSION }}-ubuntu-24.04
+      - name: Build Libxc ${{ env.LIBXC_VERSION }}
+        if: steps.libxc-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://gitlab.com/libxc/libxc/-/archive/${LIBXC_VERSION}/libxc-${LIBXC_VERSION}.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/libxc-${LIBXC_VERSION}" -B "$RUNNER_TEMP/libxc-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/opt/libxc" -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF -DDISABLE_KXC=ON -DDISABLE_LXC=ON
+          cmake --build "$RUNNER_TEMP/libxc-build" -j 4
+          cmake --install "$RUNNER_TEMP/libxc-build"
+      - name: Cache fetched sources (Kokkos, Catch2, nlohmann_json)
+        uses: actions/cache@v4
+        with:
+          path: _deps
+          key: deps-${{ hashFiles('CMakeLists.txt') }}
+      - name: Configure
+        run: |
+          cmake --preset linux-openmp -DCMAKE_PREFIX_PATH="$HOME/opt/libxc" -DLIBXC_ROOT="$HOME/opt/libxc" \
+            -DCMAKE_BUILD_RPATH="$HOME/opt/libxc/lib"
+      - name: Build
+        run: cmake --build --preset linux-openmp -j 4
+      - name: Engine report
+        run: build/cpu-openmp/siesta_kokkos_run --info
+      - name: Catch2 unit tests
+        env:
+          OMP_NUM_THREADS: "4"
+          OMP_PROC_BIND: "false"
+        run: build/cpu-openmp/siesta_kokkos_tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Python interface tests (engine)
+        env:
+          OMP_NUM_THREADS: "4"
+        run: |
+          grep -vE '^(dftd3|pyscf)' requirements-dev.txt > "$RUNNER_TEMP/requirements-ci.txt"
+          python -m pip install -r "$RUNNER_TEMP/requirements-ci.txt"
+          python -m pip install -e . --no-deps
+          python -m pytest -q -rfEs --require-refs tests/parity/test_user_interface.py
 
   docs:
     name: Doxygen + Sphinx
