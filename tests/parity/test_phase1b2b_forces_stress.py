@@ -13,11 +13,13 @@ import numpy as np
 import pytest
 from pyscf import gto
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import load_json_fixture, repo_root
 
 
-def _exe(preset: str = "cpu-openmp") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 def _sto3g_species_specs(
@@ -93,7 +95,7 @@ def test_pyscf_sto3g_molecular_force_parity(
     in_path.write_text(json.dumps(payload), encoding="utf-8")
 
     proc = subprocess.run(
-        [str(_exe("cpu-openmp")), "--run-scf-gaussian", str(in_path)],
+        [str(_exe()), "--run-scf-gaussian", str(in_path)],
         capture_output=True,
         text=True,
         env={**os.environ, "OMP_PROC_BIND": "false"},
@@ -149,7 +151,7 @@ def test_confined_nao_run_scf_forces_and_fd(tmp_path: Path) -> None:
         cpath = tmp_path / f"h2o_nao_{z_o_shift:+.4f}.json"
         cpath.write_text(json.dumps(case), encoding="utf-8")
         proc = subprocess.run(
-            [str(_exe("cpu-openmp")), "--run-scf", str(cpath)],
+            [str(_exe()), "--run-scf", str(cpath)],
             capture_output=True,
             text=True,
             env={**os.environ, "OMP_PROC_BIND": "false"},

@@ -13,11 +13,13 @@ import numpy as np
 import pytest
 from pyscf import dft, gto
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import repo_root
 
 
-def _exe(preset: str = "cpu-openmp") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 @pytest.mark.external_refs
@@ -82,7 +84,7 @@ def test_pyscf_sto3g_h2o_grid_xc_and_multipole_electrostatics(
     in_path.write_text(json.dumps(payload), encoding="utf-8")
 
     proc = subprocess.run(
-        [str(_exe("cpu-openmp")), "--eval-grid-hartree", str(in_path)],
+        [str(_exe()), "--eval-grid-hartree", str(in_path)],
         capture_output=True,
         text=True,
         env={**os.environ, "OMP_PROC_BIND": "false"},

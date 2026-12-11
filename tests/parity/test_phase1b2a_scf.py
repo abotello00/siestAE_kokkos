@@ -14,11 +14,13 @@ import pytest
 from pyscf import gto
 from pyscf.pbc import gto as pbc_gto
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import load_json_fixture, repo_root
 
 
-def _exe(preset: str = "cpu-openmp") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 def _sto3g_species_specs(
@@ -93,7 +95,7 @@ def test_pyscf_sto3g_molecular_scf_parity(
     in_path.write_text(json.dumps(payload), encoding="utf-8")
 
     proc = subprocess.run(
-        [str(_exe("cpu-openmp")), "--run-scf-gaussian", str(in_path)],
+        [str(_exe()), "--run-scf-gaussian", str(in_path)],
         capture_output=True,
         text=True,
         env={**os.environ, "OMP_PROC_BIND": "false"},
@@ -131,7 +133,7 @@ def test_pyscf_sto3g_periodic_scf_parity(
     refs = load_json_fixture("pyscf_ae_refs.json")
     entry = refs["solids"][solid_key]
     rows = np.asarray(entry["lattice_rows_bohr"], dtype=np.float64)
-    cell_col_major = rows.T.reshape(-1).tolist()
+    cell_col_major = rows.reshape(-1).tolist()  # lattice vectors back to back (R-A12)
     pos: list[list[float]] = entry["positions_bohr"]
 
     _ = pbc_gto
@@ -168,7 +170,7 @@ def test_pyscf_sto3g_periodic_scf_parity(
     in_path.write_text(json.dumps(payload), encoding="utf-8")
 
     proc = subprocess.run(
-        [str(_exe("cpu-openmp")), "--run-scf-gaussian", str(in_path)],
+        [str(_exe()), "--run-scf-gaussian", str(in_path)],
         capture_output=True,
         text=True,
         env={**os.environ, "OMP_PROC_BIND": "false"},
@@ -223,7 +225,7 @@ def test_confined_nao_run_scf_mixer_consistency(tmp_path: Path) -> None:
         cpath = tmp_path / f"h2o_{mk}.json"
         cpath.write_text(json.dumps(case), encoding="utf-8")
         proc = subprocess.run(
-            [str(_exe("cpu-openmp")), "--run-scf", str(cpath)],
+            [str(_exe()), "--run-scf", str(cpath)],
             capture_output=True,
             text=True,
             env={**os.environ, "OMP_PROC_BIND": "false"},

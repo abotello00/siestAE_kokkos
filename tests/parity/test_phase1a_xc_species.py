@@ -13,11 +13,13 @@ import numpy as np
 import pytest
 from pyscf import gto
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import load_json_fixture, repo_root
 
 
-def _exe(preset: str = "cpu-serial") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 @pytest.mark.external_refs
@@ -125,7 +127,7 @@ def test_pyscf_sto3g_h2o_two_center_overlap_and_kinetic(
     in_path.write_text(json.dumps(payload), encoding="utf-8")
 
     proc = subprocess.run(
-        [str(_exe("cpu-openmp")), "--eval-gaussian-two-center", str(in_path)],
+        [str(_exe()), "--eval-gaussian-two-center", str(in_path)],
         capture_output=True,
         text=True,
         env={**os.environ, "OMP_PROC_BIND": "false"},

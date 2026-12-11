@@ -13,13 +13,15 @@ import numpy as np
 from pyscf import dft, gto
 from pyscf.data.nist import BOHR as ANGSTROM_PER_BOHR
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import repo_root
 
 BOHR_PER_ANGSTROM = 1.0 / float(ANGSTROM_PER_BOHR)
 
 
-def _exe(preset: str = "cpu-openmp") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 def _run_env() -> dict[str, str]:

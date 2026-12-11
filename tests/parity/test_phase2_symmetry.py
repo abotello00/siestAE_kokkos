@@ -13,11 +13,13 @@ import numpy as np
 import spglib
 from pyscf import gto
 
+from siesta_kokkos.runner import find_engine
 from siesta_kokkos_tools.fixtures import load_json_fixture, repo_root
 
 
-def _exe(preset: str = "cpu-openmp") -> Path:
-    return repo_root() / "build" / preset / "siesta_kokkos_run"
+def _exe(preset: str | None = None) -> Path:
+    """The engine: a named build directory, else ``find_engine()`` (``$SIESTA_KOKKOS_RUN``, GPU build first)."""
+    return repo_root() / "build" / preset / "siesta_kokkos_run" if preset else find_engine()
 
 
 def _run_env() -> dict[str, str]:
@@ -157,7 +159,7 @@ def test_pyscf_sto3g_si_ibz_vs_full_bz_parity(tmp_path: Path) -> None:
     refs = load_json_fixture("pyscf_ae_refs.json")
     entry = refs["solids"]["si_diamond_2atom"]
     rows = np.asarray(entry["lattice_rows_bohr"], dtype=np.float64)
-    cell_col_major = rows.T.reshape(-1).tolist()
+    cell_col_major = rows.reshape(-1).tolist()  # lattice vectors back to back (R-A12)
     base_inp: dict[str, Any] = {
         "pbc": [True, True, True],
         "cell": cell_col_major,
