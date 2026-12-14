@@ -79,6 +79,11 @@ Band structures
 High-symmetry points are known for ``fcc``, ``bcc``, ``sc`` and ``hcp`` with the cells built by
 :func:`~siesta_kokkos.bulk`; any path can be given as ``BandPath(labels, fractional_corners, n_points)``.
 
+Bands and ``tight_binding`` are computed only when the SCF converges: otherwise ``res.bands`` is ``None``,
+``res.exports_skipped`` names what was skipped and a ``RuntimeWarning`` says so.
+``run(..., provisional_exports=True)`` computes them anyway (never after a numerical breakdown), sets
+``res.exports_provisional`` and writes the tight-binding file with the suffix ``.provisional``.
+
 Other functions
 ---------------
 

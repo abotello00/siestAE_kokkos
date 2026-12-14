@@ -450,3 +450,35 @@ def test_skipped_forces_are_not_zero_forces(tmp_path: Path) -> None:
     old = sk.Results(legacy, calc.structure)
     assert old.forces_computed and old.forces_ev_ang is not None
     assert np.allclose(old.forces_ev_ang, on.forces_ev_ang)
+
+
+@needs_engine
+@pytest.mark.filterwarnings("ignore:SCF of:RuntimeWarning")
+def test_unconverged_run_does_not_replace_exports(tmp_path: Path) -> None:
+    """Bands and tight binding only from a converged run unless provisional; never over a converged .bands (S-3)."""
+    from siesta_kokkos.cli import main
+
+    lines = "%block BandLines\n 1 0.5 0.5 0.5 L\n 4 0 0 0 G\n 4 0.5 0 0.5 X\n%endblock BandLines\n"
+    fdf = tmp_path / "si.fdf"
+    fdf.write_text(SI_FDF.replace("MeshCutof 300 Ry\n", "") + lines, encoding="utf-8")
+    assert main([str(fdf), "--threads", "2", "--out-dir", str(tmp_path)]) == 0
+    converged = (tmp_path / "si.bands").read_bytes()
+
+    fdf.write_text(fdf.read_text(encoding="utf-8") + "MaxSCFIterations 1\n", encoding="utf-8")
+    assert main([str(fdf), "--threads", "2", "--out-dir", str(tmp_path)]) == 2
+    assert (tmp_path / "si.bands").read_bytes() == converged
+    assert not (tmp_path / "si.bands.provisional").exists()
+    assert main([str(fdf), "--threads", "2", "--out-dir", str(tmp_path), "--provisional-exports"]) == 2
+    assert (tmp_path / "si.bands").read_bytes() == converged
+    assert (tmp_path / "si.bands.provisional").is_file()
+
+    inp = sk.read_fdf(fdf)
+    tb = tmp_path / "si_tb.json"
+    with pytest.warns(RuntimeWarning, match="not computed: tight_binding, bands"):
+        res = inp.calculation.run(bands=inp.band_path, tight_binding=tb, threads=2)
+    assert res.bands is None and res.exports_skipped == ["tight_binding", "bands"]
+    assert "iteration_cap_exhausted" in res.exports_skipped_reason and not tb.exists()
+    with pytest.warns(RuntimeWarning, match="did not converge"):
+        res = inp.calculation.run(bands=inp.band_path, tight_binding=tb, threads=2, provisional_exports=True)
+    assert res.bands is not None and res.exports_provisional and not res.exports_skipped
+    assert not tb.exists() and Path(res.raw["tight_binding_output"]) == tb.with_name("si_tb.json.provisional")

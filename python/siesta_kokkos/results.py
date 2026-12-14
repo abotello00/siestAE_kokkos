@@ -209,6 +209,8 @@ class Results:
         - ``forces_ev_ang``, ``stress_gpa`` and ``pressure_gpa`` are ``None`` when the engine did not evaluate
           them (``Settings(forces=False)``, or skipped after a numerical breakdown); ``forces_computed`` says
           which.
+        - ``bands`` is ``None`` and ``exports_skipped`` names it when the SCF did not converge and provisional
+          exports were not requested; ``exports_provisional`` marks exports from an unconverged run.
 
     SIESTA/AE Mapping:
         Final block of SIESTA's standard output (``siesta: Final energy``, forces, stress, Mulliken).
@@ -263,6 +265,10 @@ class Results:
             }
             for h in raw.get("scf_history", [])
         ]
+        skipped = raw.get("exports_skipped") or {}
+        self.exports_skipped: list[str] = list(skipped.get("items", []))
+        self.exports_skipped_reason: str = str(skipped.get("reason", ""))
+        self.exports_provisional: bool = bool(raw.get("exports_provisional", False))
         self.timings: dict[str, float] = {"total": float(raw.get("total_time_s", 0.0))}
         for k, v in raw.get("profile", {}).items():
             if isinstance(v, float) and k.endswith("_s"):

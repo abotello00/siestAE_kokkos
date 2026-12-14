@@ -197,6 +197,7 @@ def write_files(calc: Calculation, res: Results, directory: str | Path = ".") ->
     Invariants:
         - ``.FA`` in eV/Ang, ``.EIG`` and ``.bands`` energies in eV, ``.XV`` in Bohr.
         - ``.FA`` only when the engine computed forces (``Results.forces_computed``).
+        - Bands of an unconverged run (``provisional_exports``) go to ``<label>.bands.provisional``.
 
     SIESTA/AE Mapping:
         SIESTA ``write_fa``, ``write_eig``, ``write_xv``, ``write_bands``.
@@ -249,7 +250,8 @@ def write_files(calc: Calculation, res: Results, directory: str | Path = ".") ->
 
     if res.bands is not None:
         b = res.bands
-        p = d / f"{lab}.bands"
+        # S-3: bands of an unconverged run never take the place of a converged .bands.
+        p = d / (f"{lab}.bands" if res.converged else f"{lab}.bands.provisional")
         x = b.x * BOHR_ANG
         n_blk, n_k, n_b = b.energies_ev.shape
         lines = [f"{b.fermi_level_ev:16.8f}", f"{x[0]:14.8f}{x[-1]:14.8f}",

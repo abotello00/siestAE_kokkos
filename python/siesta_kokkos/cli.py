@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -61,6 +62,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--threads", type=int, default=None, help="number of host threads (default: all)")
     ap.add_argument("--out-dir", default=".", help="directory for the output files (default: .)")
     ap.add_argument("--profile", action="store_true", help="add a per-phase timing breakdown")
+    ap.add_argument("--provisional-exports", action="store_true",
+                    help="write bands also when the SCF does not converge (to <label>.bands.provisional)")
     ap.add_argument("--version", action="store_true", help="print version and engine path")
     args = ap.parse_args(list(argv) if argv is not None else None)
 
@@ -100,13 +103,20 @@ def main(argv: Sequence[str] | None = None) -> int:
               "keyword(s)")
         return 0 if not n_bad else 3
     try:
-        res = calc.run(bands=inp.band_path, threads=args.threads, profile=args.profile)
+        with warnings.catch_warnings():
+            # Printed below with the CLI option instead (S-3).
+            warnings.filterwarnings("ignore", message="not computed", category=RuntimeWarning)
+            res = calc.run(bands=inp.band_path, threads=args.threads, profile=args.profile,
+                           provisional_exports=args.provisional_exports)
     except (EngineError, FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 1
     print(format_report(calc, res, system_name=inp.system_name, unused=inp.unused, hints=inp.hints), end="")
     if args.profile:
         print("Timings (s): " + ", ".join(f"{k} {v:.3f}" for k, v in res.timings.items() if v > 0.005))
+    if res.exports_skipped:
+        hint = "; use --provisional-exports" if "not converged" in res.exports_skipped_reason else ""
+        print(f"WARNING: not computed: {', '.join(res.exports_skipped)} ({res.exports_skipped_reason}{hint})")
     files = write_files(calc, res, Path(args.out_dir))
     print("Files: " + " ".join(f.name for f in files))
     return 0 if res.converged else 2

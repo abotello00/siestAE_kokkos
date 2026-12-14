@@ -734,8 +734,8 @@ void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opt
         "compute_forces_stress", "kshift", "net_charge", "energy_shift_ha", "energy_shift_tm_ha",
         "energy_shift_heavy_ha", "split_norm", "semicore_zeta", "soc_core_j_half", "taper_onset",
         "spectrum_tier", "spectrum_per_l", "spectrum_rc_bohr", "valence_rcuts_bohr", "grid_n_rad",
-        "grid_n_ang", "e_tol_ha", "tight_binding_output", "band_kpoints", "pressure_ha_per_bohr3",
-        "max_opt_evals"};
+        "grid_n_ang", "e_tol_ha", "tight_binding_output", "band_kpoints", "provisional_exports",
+        "pressure_ha_per_bohr3", "max_opt_evals"};
     std::vector<std::string> unknown;
     for (const auto& item : jc.items()) {
         if (kKnown.count(item.key()) == 0) {
@@ -846,15 +846,46 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
     json out = json::parse(siesta_kokkos::io::to_observables_json_string(
         res.observables, case_in.structure.n_atoms()));
     append_run_summary(out, res, case_in.structure, case_in.config);
-    if (root.contains("config") && root.at("config").contains("tight_binding_output")) {
-        const auto tb_path = root.at("config").at("tight_binding_output").get<std::string>();
-        write_tight_binding(tb_path, res, case_in.structure, case_in.config);
-        out["tight_binding_output"] = tb_path;
+
+    // Bands and the tight-binding model come from H[D_out]: only from a converged run, unless the
+    // case asks for provisional exports; never after a breakdown (review S-3). A provisional
+    // tight-binding file gets the suffix ".provisional" so it cannot replace a converged one.
+    const json jcfg = root.value("config", json::object());
+    using siesta_kokkos::core::SCFOutcome;
+    const SCFOutcome outcome = res.observables.outcome;
+    const bool converged = outcome == SCFOutcome::Converged;
+    const bool usable = outcome != SCFOutcome::NumericalBreakdown &&
+                        outcome != SCFOutcome::InvalidInput && outcome != SCFOutcome::NotRun;
+    const bool provisional = !converged && usable && jcfg.value("provisional_exports", false);
+    const bool exports_allowed = converged || provisional;
+    json skipped = json::array();
+    if (jcfg.contains("tight_binding_output")) {
+        if (exports_allowed) {
+            auto tb_path = jcfg.at("tight_binding_output").get<std::string>();
+            if (provisional) {
+                tb_path += ".provisional";
+            }
+            write_tight_binding(tb_path, res, case_in.structure, case_in.config);
+            out["tight_binding_output"] = tb_path;
+        } else {
+            skipped.push_back("tight_binding");
+        }
     }
-    if (root.contains("config") && root.at("config").contains("band_kpoints")) {
-        const auto band_k =
-            root.at("config").at("band_kpoints").get<std::vector<std::array<double, 3>>>();
-        out["bands"] = compute_band_eigenvalues(res, case_in.structure, case_in.config, band_k);
+    if (jcfg.contains("band_kpoints")) {
+        if (exports_allowed) {
+            const auto band_k = jcfg.at("band_kpoints").get<std::vector<std::array<double, 3>>>();
+            out["bands"] = compute_band_eigenvalues(res, case_in.structure, case_in.config, band_k);
+        } else {
+            skipped.push_back("bands");
+        }
+    }
+    if (provisional && (jcfg.contains("tight_binding_output") || jcfg.contains("band_kpoints"))) {
+        out["exports_provisional"] = true;
+    }
+    if (!skipped.empty()) {
+        out["exports_skipped"] = {{"items", skipped},
+                                  {"reason", (usable ? "SCF not converged: " : "SCF failed: ") +
+                                                 out["outcome"].get<std::string>()}};
     }
     if (flags.profile_scf || flags.audit_transfers) {
         out["n_grid_batches"] = res.grid.batch_plan.n_batches;

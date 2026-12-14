@@ -464,7 +464,7 @@ class Calculation:
             raise ValueError("band structures need a periodic structure")
 
     def run(self, *, bands: BandPath | None = None, threads: int | None = None, profile: bool = False,
-            tight_binding: str | Path | None = None) -> Results:
+            tight_binding: str | Path | None = None, provisional_exports: bool = False) -> Results:
         """Run the self-consistent calculation.
 
         Parameters:
@@ -473,6 +473,9 @@ class Calculation:
             profile: Add a per-phase timing breakdown to ``Results.timings``.
             tight_binding: Optional file for the converged H(T), S(T) (read it with
                 :func:`siesta_kokkos.load_tight_binding`).
+            provisional_exports: Also compute ``bands`` and ``tight_binding`` when the SCF did not converge
+                (never after a numerical breakdown). The tight-binding file then gets the suffix
+                ``.provisional``. By default they are skipped, with a warning (review S-3).
 
         Returns:
             The :class:`~siesta_kokkos.results.Results`.
@@ -485,6 +488,8 @@ class Calculation:
         case = self.to_case(k_path)
         if tight_binding is not None:
             case["config"]["tight_binding_output"] = str(Path(tight_binding).resolve())
+        if provisional_exports:
+            case["config"]["provisional_exports"] = True
         extra = ["--profile-scf"] if profile else []
         if self.settings.grid_cache_mb is not None:
             extra += ["--grid-cache-mb", str(int(self.settings.grid_cache_mb))]
@@ -502,6 +507,9 @@ class Calculation:
                 f"SCF of {self.label!r} did not converge ({res.outcome} after {res.n_iterations} iterations); "
                 "see 'Troubleshooting' in the user guide", RuntimeWarning, stacklevel=2,
             )
+        if res.exports_skipped:
+            warnings.warn(f"not computed: {', '.join(res.exports_skipped)} ({res.exports_skipped_reason}; "
+                          "pass provisional_exports=True to compute them anyway)", RuntimeWarning, stacklevel=2)
         return res
 
     def optimize_basis(self, *, pressure_gpa: float = 0.2, max_evaluations: int = 30,

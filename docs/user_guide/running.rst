@@ -20,6 +20,8 @@ The command
      - Number of host threads (default: all cores, or ``OMP_NUM_THREADS``)
    * - ``--out-dir DIR``
      - Directory for the output files (default: the current directory)
+   * - ``--provisional-exports``
+     - Compute the band structure also when the SCF does not converge (``<label>.bands.provisional``)
    * - ``--profile``
      - Print a per-stage timing breakdown
    * - ``--version``
@@ -67,7 +69,8 @@ All named after ``SystemLabel``:
    * - ``<label>.XV``
      - Lattice vectors and positions in Bohr (SIESTA format)
    * - ``<label>.bands``
-     - Band energies along ``BandLines`` (SIESTA format, readable by ``gnubands``)
+     - Band energies along ``BandLines`` (SIESTA format, readable by ``gnubands``); only from a converged run.
+       With ``--provisional-exports`` an unconverged run writes ``<label>.bands.provisional`` instead
 
 The engine
 ----------
