@@ -423,6 +423,14 @@ compute_density_on_grid(const core::Structure& structure,
  * perpendicular to \f$\hat{\mathbf{u}}\f$ and vanishes for collinear magnetisation (OPEN_ISSUES
  * R-P7). With it the potential is the exact derivative of the energy.
  *
+ * The prefactor \f$1/|\mathbf{m}|\f$ is regularised to \f$|\mathbf{m}|/(|\mathbf{m}|^2 +
+ * (\epsilon n)^2)\f$, \f$\epsilon\f$ = \c kTransverseFieldEps (OPEN_ISSUES A16). Where the
+ * magnetisation passes through zero (sign changes between atoms, tails) the exact field is
+ * unbounded and made \f$H_{out}\f$ rough in the density matrix: Co hcp ZORA-SOC with the
+ * j-resolved core stalled at dm ~1e-5 for 100 iterations, and converges in 22 with
+ * \f$\epsilon = 10^{-3}\f$ (energy +1.2e-7 Ha). The canted Cr3 force still matches finite
+ * differences to 1e-6 Ha/Bohr (3e-5 with \f$\epsilon = 10^{-2}\f$, 7e-4 without the field).
+ *
  * @param dens Non-collinear density (\c rho_nc, \c grad_rho_nc, \c spin_axis; \c tau_nc for
  * meta-GGA) of \c compute_density_on_grid.
  * @param v_sigma \f$\partial e_{xc}/\partial\sigma_{ss'}\f$ in the local frame (`3 * n_pts`).
@@ -430,6 +438,10 @@ compute_density_on_grid(const core::Structure& structure,
  * @param p Grid point.
  * @return \f$(B_x, B_y, B_z)\f$, to be added like \f$v_B\hat{\mathbf{u}}\f$ to the spin channels.
  */
+/// Relative magnetisation floor of the transverse XC field (see \c
+/// noncollinear_transverse_xc_field).
+inline constexpr double kTransverseFieldEps = 1.0e-3;
+
 [[nodiscard]] std::array<double, 3>
 noncollinear_transverse_xc_field(const GridDensityResult& dens, const std::vector<double>& v_sigma,
                                  const std::vector<double>& v_tau, std::size_t p);

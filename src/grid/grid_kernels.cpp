@@ -987,7 +987,12 @@ std::array<double, 3> noncollinear_transverse_xc_field(const GridDensityResult& 
     const double mx = 2.0 * dens.rho_nc[2 * n_pts + p];
     const double my = -2.0 * dens.rho_nc[3 * n_pts + p];
     const double mz = ruu - rdd;
-    const double inv_m = 1.0 / std::sqrt(mx * mx + my * my + mz * mz);
+    // 1/|m| regularised to |m| / (|m|^2 + (eps n)^2) (OPEN_ISSUES A16): unchanged where the
+    // magnetisation is more than a few per cent of the density, bounded where it passes through
+    // zero, where the exact field made H_out rough in the DM and stalled the SCF.
+    const double m2 = mx * mx + my * my + mz * mz;
+    const double eps_n = kTransverseFieldEps * (ruu + rdd);
+    const double inv_m = std::sqrt(m2) / (m2 + eps_n * eps_n);
     const double v_uu = v_sigma[0 * n_pts + p];
     const double v_ud = v_sigma[1 * n_pts + p];
     const double v_dd = v_sigma[2 * n_pts + p];
