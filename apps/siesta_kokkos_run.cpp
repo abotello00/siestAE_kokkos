@@ -732,9 +732,9 @@ void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opt
         // run options (here and in the run modes)
         "basis_tier", "kmesh", "use_recommended_defaults", "frozen_core", "frozen_core_electrons",
         "compute_forces_stress", "kshift", "net_charge", "energy_shift_ha", "energy_shift_tm_ha",
-        "energy_shift_heavy_ha", "split_norm", "semicore_zeta", "taper_onset", "spectrum_tier",
-        "spectrum_per_l", "spectrum_rc_bohr", "valence_rcuts_bohr", "grid_n_rad", "grid_n_ang",
-        "e_tol_ha", "tight_binding_output", "band_kpoints", "pressure_ha_per_bohr3",
+        "energy_shift_heavy_ha", "split_norm", "semicore_zeta", "soc_core_j_half", "taper_onset",
+        "spectrum_tier", "spectrum_per_l", "spectrum_rc_bohr", "valence_rcuts_bohr", "grid_n_rad",
+        "grid_n_ang", "e_tol_ha", "tight_binding_output", "band_kpoints", "pressure_ha_per_bohr3",
         "max_opt_evals"};
     std::vector<std::string> unknown;
     for (const auto& item : jc.items()) {
@@ -787,6 +787,9 @@ void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opt
     }
     if (jc.contains("split_norm")) {
         opts.basis_options.split_norm_2z = jc.at("split_norm").get<double>();
+    }
+    if (jc.contains("soc_core_j_half")) {
+        opts.basis_options.soc_core_j_half = jc.at("soc_core_j_half").get<bool>();
     }
     // Confined-spectrum basis (A8): a tier, or explicit radial functions per l, and one radius.
     if (jc.contains("semicore_zeta")) {

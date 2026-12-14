@@ -112,6 +112,9 @@ struct BasisGenOptions {
     /// core function (split norms \c split_norm_2z, \c split_norm_3z) so the semicore can relax
     /// in the solid (OPEN_ISSUES A4); they are variational, also with a frozen core.
     int semicore_zeta = 1;
+    /// ZORA-SOC: add the j = l - 1/2 radial function of every core shell with l >= 1 (default on;
+    /// off reproduces the bases before the spin-orbit superposition fix).
+    bool soc_core_j_half = true;
 };
 
 /**

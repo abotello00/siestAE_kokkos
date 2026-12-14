@@ -340,6 +340,7 @@ core::SpeciesData build_species_impl(const std::string& symbol, int atomic_numbe
     // Spin-orbit potential per unit <sigma.L> of the radial ZORA equation, (dA/dr) / r with
     // A = c^2 / (2c^2 - V_Coulomb); used for the j = l - 1/2 radial functions of ZORA-SOC bases.
     const bool soc_basis = (config.relativistic_mode == core::RelativisticMode::ZoraSoc);
+    const bool core_j_half = opts.soc_core_j_half;
     const std::vector<double> v_so_unit =
         soc_basis ? zora_soc_radial_potential(atom.r, atom.h, v_zora_coul) : std::vector<double>{};
     std::vector<double> rho_free(static_cast<std::size_t>(n_pts), 0.0);
@@ -477,6 +478,8 @@ core::SpeciesData build_species_impl(const std::string& symbol, int atomic_numbe
                                                           false, true, rc_core, rad_c));
             sp.core_eigenvalues_ha.push_back(eps_c);
             // Semicore split-norm zetas (A4): radial freedom for n_max - 1 s/p shells to relax.
+            std::vector<std::vector<double>> core_chan{rad_c};
+            int core_zeta = 1;
             if (sh.n == max_n - 1 && sh.l <= 1) {
                 for (int zeta = 2; zeta <= opts.semicore_zeta; ++zeta) {
                     double rc_z = rc_core;
@@ -485,7 +488,17 @@ core::SpeciesData build_species_impl(const std::string& symbol, int atomic_numbe
                         zeta == 2 ? opts.split_norm_2z : opts.split_norm_3z, rc_z);
                     sp.valence_orbitals.push_back(make_reduced_table(
                         atom.r, atom.r0, atom.h, sh.n, sh.l, zeta, false, false, rc_z, rad_z));
+                    core_chan.push_back(std::move(rad_z));
+                    core_zeta = zeta;
                 }
+            }
+            // ZORA-SOC: j = l - 1/2 function of every core shell with l >= 1 (2p1/2 ... 4f5/2).
+            // With one scalar function shared by both j the core spinors are far from complete
+            // (Bi atom 1.2 keV, W 0.64 keV, Fe 0.7 eV), and any neighbouring function with weight
+            // at the nucleus lowers the energy variationally - a distance-dependent "spin-orbit
+            // superposition error" (Bi2Se3: sigma_zz +132 GPa at tier2, +1.5 GPa scalar ZORA).
+            if (soc_basis && core_j_half && sh.l >= 1) {
+                add_j_half(sh.n, sh.l, rc_core, core_chan, core_zeta + 1);
             }
             n_core_electrons += sh.occ;
             for (int i = 0; i < n_pts; ++i) {

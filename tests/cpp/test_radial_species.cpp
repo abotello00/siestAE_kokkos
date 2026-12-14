@@ -173,6 +173,7 @@ TEST_CASE("ZORA-SOC confined-spectrum tiers add the j = 1/2 p function (R-P8)",
     // Without it, Pb tier 2 split 6p by 1.15 eV (fully relativistic 1.49, DZP 1.39); with it 1.54.
     BasisGenOptions opts;
     opts.spectrum_tier = 2;
+    opts.soc_core_j_half = false; // valence j = 1/2 functions only; the core ones are tested below
     SCFConfig cfg;
     cfg.xc_functional = XCFunctional::GgaPbe;
     cfg.relativistic_mode = RelativisticMode::AtomicZora;
@@ -201,6 +202,26 @@ TEST_CASE("ZORA-SOC confined-spectrum tiers add the j = 1/2 p function (R-P8)",
     REQUIRE(pj.zeta == count_l(pb_so, 1));
     REQUIRE(pj.n_quantum == 6);
     REQUIRE_FALSE(pj.is_polarization);
+
+    // j-resolved core (default): a j = l - 1/2 function per core shell with l >= 1, carrying the
+    // core shell's n, so 2p1/2-like freedom is on the own atom and not borrowed from neighbours.
+    opts.soc_core_j_half = true;
+    const SpeciesData pb_core = AllElectronSpeciesGenerator(opts).generate_species("Pb", 82, cfg);
+    int n_core_p = 0;
+    int n_core_d = 0;
+    for (const auto& orb : pb_so.core_orbitals) {
+        n_core_p += (orb.l == 1) ? 1 : 0;
+        n_core_d += (orb.l == 2) ? 1 : 0;
+    }
+    REQUIRE(n_core_p >= 3);
+    REQUIRE(count_l(pb_core, 0) == count_l(pb_so, 0));
+    REQUIRE(count_l(pb_core, 1) == count_l(pb_so, 1) + n_core_p);
+    REQUIRE(count_l(pb_core, 2) == count_l(pb_so, 2) + n_core_d);
+    for (const auto& orb : pb_core.valence_orbitals) {
+        if (orb.l == 1 && orb.n_quantum == 2) {
+            REQUIRE(orb.r_cut <= 5.0 + 1.0e-12);
+        }
+    }
 }
 
 TEST_CASE("Basis generation succeeds for every element H-Rn with PBE, ZORA and non-relativistic",
