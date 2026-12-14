@@ -46,6 +46,10 @@ _HINTS = {
 }
 
 
+_BAND_SCALES = ("pi/a", "reciprocallatticevectors")
+"""Accepted ``BandLinesScale`` values, normalized (SIESTA ``get_kpoints_scale``)."""
+
+
 def _norm(label: str) -> str:
     return re.sub(r"[._\-]", "", label).lower()
 
@@ -431,15 +435,28 @@ def read_fdf_text(text: str, base_dir: Path | None = None) -> FdfInput:
     band_path = None
     bl = fdf.block("BandLines")
     if bl is not None:
-        scale_kind = _norm(fdf.get("BandLinesScale") or "pi/a")
+        # S-1: only SIESTA's two scales; a misspelled one must not fall back to pi/a.
+        scale_raw = fdf.get("BandLinesScale")
+        scale_kind = _norm(scale_raw.split()[0]) if scale_raw else "pi/a"
+        if scale_kind not in _BAND_SCALES:
+            raise ValueError(f"BandLinesScale {scale_raw!r} is not supported; use pi/a (the default) or "
+                             "ReciprocalLatticeVectors")
         labels: list[str] = []
         corners: list[tuple[float, float, float]] = []
         counts: list[int] = []
         for ln in bl:
             parts = _fields(ln, 4, "BandLines")
-            counts.append(int(parts[0]))
+            try:
+                n_line = int(parts[0])
+            except ValueError:
+                raise ValueError(f"%block BandLines: line {ln!r}: the first field must be an integer "
+                                 "number of points") from None
+            if n_line < 1:
+                # SIESTA overwrites the previous corner for 0 and fails for negative counts.
+                raise ValueError(f"%block BandLines: line {ln!r}: the number of points must be >= 1")
+            counts.append(n_line)
             k = np.array([float(x) for x in parts[1:4]])
-            if scale_kind in ("reciprocallatticevectors",):
+            if scale_kind == "reciprocallatticevectors":
                 kf = k
             else:
                 if a_bohr is None:
@@ -450,7 +467,7 @@ def read_fdf_text(text: str, base_dir: Path | None = None) -> FdfInput:
         if len(corners) < 2:
             raise ValueError("%block BandLines needs at least two points")
         # SIESTA: the count on a line is the number of points from the previous corner to this one
-        segments = tuple(max(1, n) for n in counts[1:])
+        segments = tuple(counts[1:])
         band_path = BandPath(tuple(labels), tuple(corners), max(sum(counts), 2), segments)
 
     unused = fdf.unused()

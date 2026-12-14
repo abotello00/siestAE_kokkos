@@ -83,6 +83,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for d in inp.duplicates:
         print(f"WARNING: input keyword {d!r} is given more than once; the first value is used")
     if args.check:
+        try:
+            calc.validate(bands=inp.band_path)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 1
         s = calc.settings
         print(f"check: {args.input}: {calc.structure.n_atoms} atoms, "
               f"{'periodic' if calc.structure.is_periodic else 'molecule'}, {s.xc}, spin {s.spin}, "

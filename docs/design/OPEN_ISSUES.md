@@ -173,6 +173,31 @@ R-U1, R-U2, R-U5, R-U7. Phase 2 (done, same branch): R-P3, R-P7, R-P8, R-A1, R-A
 measured and fixed or tested; R-A3 measured, option added, default pending an ACWF refit. Phase 3 (done, same branch): R-E1, R-E3, R-E6, R-E7 fixed (A/B on gemini2 `short`, 20 cores: Si-64 66.6 -> 62.2 s, Si-8 k-mesh 25.3 -> 15.9 s, Pb SOC 53.4 -> 47.2 s, identical energies), R-E4 batching refuted, R-E2 measured as low value; Snellius: Si-216 on 192 genoa threads 98.8 -> 66.7 s, H100 potential matrix 5.2x faster.
 Phase 4 (done, same branch): R-U3, R-U4, R-U6, R-A12 fixed, R-E8 presets; NUMA first touch and the missing external parity tests left open.
 
+## S. Follow-up review (2026-12-14, `../skk_eval2/README.md`)
+
+Nine findings on the CLI, Python, SCF and band paths at `974c6a7`, prefixed `S-` here and in code comments.
+"Verified" is our own reading of every cited location; S-1 and S-9 were also re-run.
+
+| # | Finding (review) | Verification | Status |
+|---|---|---|---|
+| S-1 | Unknown `BandLinesScale` taken as pi/a; nonpositive segment counts clamped to 1; `--check` passes a molecule with `BandLines` | **Confirmed**, re-run: `ReciprocalLatticeVector` (typo) moved the Si end point X from (0.5, 0, 0.5) to (0.125, 0.25, 0.125) and `--check` returned 0. SIESTA (`get_kpoints_scale`) refuses unknown scales; a count of 0 there overwrites the previous corner | **fixed**: only `pi/a` and `ReciprocalLatticeVectors`; counts >= 1 (also in `BandPath`); `Calculation.validate()` shared by `--check` and `run` |
+| S-2 | Skipped forces reported as zero forces (`.FA`, JSON, Python) | **Confirmed**: `driver.cpp` fills zeros before the conditional evaluation, also when forces were requested but skipped after a numerical breakdown (the text report then prints zeros); `.FA` written unconditionally | open |
+| S-3 | Unconverged runs still export bands and the tight-binding file | **Confirmed**: `run_scf_case` never tests the outcome; Python writes `.bands` whenever bands exist | open |
+| S-4 | Backend fallback warnings lost through Python; band solver ignores `eigen_backend` | **Confirmed**: `run_engine` reads stderr only on failure; `eigen_on_device` only with `--profile-scf`; `compute_band_eigenvalues` never calls `set_backend` | open |
+| S-5 | Band path runs a full solve (occupations, D, E, Mulliken) and keeps all overlap factors and eigenvectors | **Confirmed**; reviewer's prototype: band stage -43 % (Si DZP, 460 points); memory ~32 N^2 bytes per complex k-point is the larger issue | open |
+| S-6 | Two-centre derivatives and E (energy-density matrix) built for energy-only runs | **Confirmed**: `evaluate()` delegates to `evaluate_with_derivatives`, symmetry engine allocates the derivative arrays; only forces read them. E costs a second GEMM per k per iteration | open |
+| S-7 | Result handoff copies grid, basis, pattern, species, H, S | **Confirmed**, impact bounded by the grid size (52 bytes per point); measure whether handoff is the peak before a compact result | open (low) |
+| S-8 | "Wall time" is the driver time, excluding bands and exports | **Confirmed** (`prof.total_s` stops before the exports) | open |
+| S-9 | Knowledge-graph freshness not visible at entry | **Confirmed**, re-run: 69 stale, 19 untracked, 3 stale handoff docs; JUnit files carry no commit | open (tooling) |
+
+**Plan.** Phase A (correctness of outputs, first): S-1 (whitelisted scales, counts >= 1, one input validation
+for `--check` and run), S-2 (`forces_computed` flag; `None`/`null` when not computed; no `.FA`), S-3 (bands and
+tight binding only for converged runs unless provisional exports are requested; provisional bands go to
+`<label>.bands.provisional`), S-4 (engine warnings forwarded on success, requested/actual backend per stage
+always in the JSON, band solver honours `eigen_backend`). Phase B (efficiency): S-8 timing split first, then S-5
+(eigenvalues-only solve, `jobz='N'`, k chunks under a memory budget), S-6 (values-only two-centre kernel,
+optional E), S-7 (moves; compact result only if measured as the peak). Phase C: S-9.
+
 ## Plan
 
 **Phase 1 - correctness (1-2 sessions)**

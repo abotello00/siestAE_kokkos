@@ -451,6 +451,18 @@ class Calculation:
             cfg["band_kpoints"] = np.asarray(band_kpoints, dtype=np.float64).tolist()
         return {"structure": self.structure.to_case(), "config": cfg}
 
+    def validate(self, *, bands: BandPath | None = None) -> None:
+        """Raise ``ValueError`` for inputs that :meth:`run` would reject before starting the engine.
+
+        Used by :meth:`run` and by ``siesta-kokkos --check``, so that a check passes only when a run can start
+        (review S-1).
+
+        Parameters:
+            bands: Optional band path that :meth:`run` would receive.
+        """
+        if bands is not None and not self.structure.is_periodic:
+            raise ValueError("band structures need a periodic structure")
+
     def run(self, *, bands: BandPath | None = None, threads: int | None = None, profile: bool = False,
             tight_binding: str | Path | None = None) -> Results:
         """Run the self-consistent calculation.
@@ -467,9 +479,8 @@ class Calculation:
         """
         k_path = x = None
         ticks: list[float] = []
+        self.validate(bands=bands)
         if bands is not None:
-            if not self.structure.is_periodic:
-                raise ValueError("band structures need a periodic structure")
             k_path, x, ticks = bands.kpoints(self.structure)
         case = self.to_case(k_path)
         if tight_binding is not None:

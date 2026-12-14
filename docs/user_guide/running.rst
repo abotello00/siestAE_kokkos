@@ -14,7 +14,8 @@ The command
    :widths: 22 78
 
    * - ``--check``
-     - Read the input, print what was understood and the unused keywords, and stop
+     - Read the input, print what was understood and the unused keywords, and stop; fails (exit 1) on the
+       errors a run would report before starting, such as band lines for a molecule
    * - ``--threads N``
      - Number of host threads (default: all cores, or ``OMP_NUM_THREADS``)
    * - ``--out-dir DIR``

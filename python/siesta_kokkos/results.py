@@ -81,6 +81,18 @@ class BandPath:
     n_points: int = 60
     segment_points: tuple[int, ...] = ()
 
+    def __post_init__(self) -> None:
+        if len(self.corners) < 2 or len(self.labels) != len(self.corners):
+            raise ValueError("a band path needs at least two corners, one label per corner")
+        if self.n_points < 2:
+            raise ValueError("a band path needs n_points >= 2")
+        if self.segment_points:
+            if len(self.segment_points) != len(self.corners) - 1:
+                raise ValueError("segment_points needs one value per segment (len(corners) - 1)")
+            # S-1: a nonpositive count is an input error, not one point.
+            if any(int(n) < 1 for n in self.segment_points):
+                raise ValueError(f"segment_points must all be >= 1, got {list(self.segment_points)}")
+
     @classmethod
     def from_labels(cls, lattice: str, path: str, n_points: int = 60) -> BandPath:
         """Path from point names, e.g. ``BandPath.from_labels("fcc", "L-G-X-W-K-G")``."""
@@ -106,7 +118,7 @@ class BandPath:
         x0 = 0.0
         for i, length in enumerate(seg_len):
             if self.segment_points:
-                n = max(1, int(self.segment_points[i]))
+                n = int(self.segment_points[i])
             else:
                 n = max(2, int(round(self.n_points * length / total)))
             last = i == len(seg_len) - 1

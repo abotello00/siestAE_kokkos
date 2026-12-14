@@ -198,11 +198,11 @@ SCF and output
      - Compute forces and stress
    * - ``BandLinesScale``
      - ``pi/a``
-     - ``pi/a`` or ``ReciprocalLatticeVectors``
+     - ``pi/a`` or ``ReciprocalLatticeVectors``; any other value is an input error
    * - ``%block BandLines``
      - (none)
      - ``n k1 k2 k3 label`` per corner: ``n`` points from the previous corner to this one (first ``n`` = 1);
-       writes ``<label>.bands``
+       every ``n`` must be at least 1; periodic structures only; writes ``<label>.bands``
 
 Not used
 --------

@@ -373,3 +373,46 @@ def test_fdf_include(tmp_path: Path) -> None:
     (tmp_path / "main.fdf").write_text("%include common.fdf\n" + SI_FDF, encoding="utf-8")
     assert sk.read_fdf(tmp_path / "main.fdf").calculation.settings.basis == "SZ"
 
+
+
+def test_band_input_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Unknown ``BandLinesScale`` and nonpositive counts are errors; ``--check`` rejects what a run rejects (S-1)."""
+    from siesta_kokkos.cli import main
+
+    base = SI_FDF.replace("MeshCutof 300 Ry\n", "")
+    lines = "%block BandLines\n 1 0.5 0.5 0.5 L\n 10 0 0 0 G\n 12 0.5 0 0.5 X\n%endblock BandLines\n"
+    rec = sk.read_fdf_text(base + "BandLinesScale ReciprocalLatticeVectors\n" + lines)
+    pi_a = sk.read_fdf_text(base + lines.replace("0.5 0.5 0.5 L", "1 1 1 L").replace("0.5 0 0.5 X", "0 2 0 X"))
+    st = rec.calculation.structure
+    for inp in (rec, pi_a):
+        assert inp.band_path is not None
+        k, x, ticks = inp.band_path.kpoints(st)
+        assert len(k) == 23 and len(ticks) == 3
+        assert np.allclose(k[0], [0.5, 0.5, 0.5], rtol=0, atol=1e-14)
+        assert np.allclose(k[10], [0.0, 0.0, 0.0], rtol=0, atol=1e-14)
+        assert np.allclose(k[-1], [0.5, 0.0, 0.5], rtol=0, atol=1e-14)
+        assert x[-1] == pytest.approx(ticks[-1])
+    with pytest.raises(ValueError, match="BandLinesScale"):
+        sk.read_fdf_text(base + "BandLinesScale ReciprocalLatticeVector\n" + lines)
+    for bad in ("0", "-3"):
+        with pytest.raises(ValueError, match=">= 1"):
+            sk.read_fdf_text(base + lines.replace(" 10 0 0 0 G", f" {bad} 0 0 0 G"))
+    with pytest.raises(ValueError, match=">= 1"):
+        sk.BandPath(("G", "X"), ((0.0, 0.0, 0.0), (0.5, 0.0, 0.5)), 10, (0,))
+
+    # The misspelled scale and a molecule with BandLines both fail --check, with the run's message.
+    typo = tmp_path / "typo.fdf"
+    typo.write_text(base + "BandLinesScale ReciprocalLatticeVector\n" + lines, encoding="utf-8")
+    assert main([str(typo), "--check"]) == 1
+    assert "BandLinesScale" in capsys.readouterr().out
+    mol = tmp_path / "mol.fdf"
+    mol.write_text("%block ChemicalSpeciesLabel\n 1 8 O\n%endblock ChemicalSpeciesLabel\n"
+                   "AtomicCoordinatesFormat Ang\n%block AtomicCoordinatesAndAtomicSpecies\n"
+                   " 0 0 0 1\n 0 0 1.21 1\n%endblock AtomicCoordinatesAndAtomicSpecies\n"
+                   "BandLinesScale ReciprocalLatticeVectors\n"
+                   "%block BandLines\n 1 0 0 0 G\n 5 0.5 0 0 X\n%endblock BandLines\n", encoding="utf-8")
+    assert main([str(mol), "--check"]) == 1
+    assert "periodic" in capsys.readouterr().out
+    calc = sk.read_fdf(mol)
+    with pytest.raises(ValueError, match="periodic"):
+        calc.calculation.run(bands=calc.band_path)
