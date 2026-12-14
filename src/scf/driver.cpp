@@ -246,7 +246,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     }
 
     species::AllElectronSpeciesGenerator basis_builder;
-    const core::BasisData basis = basis_builder.build_basis(structure, species);
+    core::BasisData basis = basis_builder.build_basis(structure, species); // moved out at the end
     auto t0 = Clock::now();
     const core::SparsePattern base_pattern = integrals::build_neighbor_pattern(structure, basis);
     prof.neighbor_two_center_s += elapsed_s(t0);
@@ -265,7 +265,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     t0 = Clock::now();
     const symmetry::SpaceGroupData sg = symmetry::extract_space_group(structure, eff_cfg);
-    const core::SparsePattern pattern =
+    core::SparsePattern pattern = // moved into the result at the end
         (sg.n_ops > 1)
             ? symmetry::build_symmetry_closed_pattern(structure, basis, sg, &base_pattern)
             : base_pattern;
@@ -289,7 +289,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     integrals::TwoCenterEngine tc_engine(species);
     // Two-centre derivatives only feed the forces and stress (review S-6).
     const bool tc_derivs = options.compute_forces_stress;
-    const integrals::TwoCenterDerivativeResult tc_der =
+    integrals::TwoCenterDerivativeResult tc_der = // overlap moved into the result at the end
         sym_engine ? sym_engine->evaluate_irreducible_two_center(
                          tc_engine, structure, basis, pattern, nullptr, nullptr, tc_derivs)
                    : tc_engine.evaluate_matrices(structure, basis, pattern, tc_derivs);
@@ -845,7 +845,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     // Mandatory non-mixed post-SCF evaluation directly from the final DM_out (D-007): the last
     // iteration's H[D_out] (R-E6), built here only without iterations.
     t0 = Clock::now();
-    const KSBuildOutput post_scf =
+    KSBuildOutput post_scf = // H moved into the result at the end
         have_ks_out ? std::move(last_ks_out)
                     : evaluate_ks_from_dm(sol.dm_sparse, sol.band_energy_ha, sol.entropy_ha, false);
     prof.post_scf_dm_out_s += elapsed_s(t0);
@@ -908,14 +908,17 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     }
     result.observables.validate(structure.n_atoms());
 
+    // Hand over by move what is not used past this point (review S-7): the grid, pattern, basis,
+    // H and S were copied before, which raised the peak by their size while the grid context and
+    // its orbital cache are still alive. species is the caller's and stays a copy.
     result.dm_out = std::move(sol.dm_sparse);
     result.edm_out = std::move(sol.edm_sparse);
-    result.h_out = post_scf.h_sparse;
-    result.s_sparse = tc_der.overlap;
+    result.h_out = std::move(post_scf.h_sparse);
+    result.s_sparse = std::move(tc_der.overlap);
     result.t_eff_sparse = std::move(t_eff_sparse);
-    result.basis = basis;
-    result.pattern = pattern;
-    result.grid = grid;
+    result.basis = std::move(basis);
+    result.pattern = std::move(pattern);
+    result.grid = std::move(grid);
     result.species = species;
     result.kgrid = kgrid;
     result.eigenvalues_ha = sol.eigenvalues;
