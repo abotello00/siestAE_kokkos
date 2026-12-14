@@ -198,6 +198,12 @@ always in the JSON, band solver honours `eigen_backend`). Phase B (efficiency): 
 (eigenvalues-only solve, `jobz='N'`, k chunks under a memory budget), S-6 (values-only two-centre kernel,
 optional E), S-7 (moves; compact result only if measured as the peak). Phase C: S-9.
 
+**Found during Phase A (2026-12-14, not from the review).** `test_co_hcp_collinear_nc_soc_cli_parity` fails:
+Co hcp, nspin 8 (`zora_soc`), symmetry off, SZ, 2x2x2, ends `iteration_cap_exhausted` after 100 iterations
+(nspin 4 and the symmetry-on run converge). Reproduced with an engine built from `974c6a7`, so it predates the
+S fixes; it passed on 2026-11-30 (`reports/pytest.junit.xml`). Suspects: the R-P7 transverse NC GGA terms, the
+R-A6 mixer changes, the core j-half shells of `974c6a7`. Next: bisect on builds of those commits.
+
 ## Plan
 
 **Phase 1 - correctness (1-2 sessions)**
