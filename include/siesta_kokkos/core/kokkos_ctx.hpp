@@ -94,8 +94,10 @@ struct BackendInfo {
     std::string host_execution_space;
     /// Active Kokkos device memory space name.
     std::string device_memory_space;
-    /// Runtime concurrency reported by \c ExecSpace::concurrency().
+    /// Runtime concurrency reported by \c ExecSpace::concurrency() (GPU threads on device builds).
     int concurrency = 1;
+    /// Host threads, \c HostExecSpace::concurrency() (the OpenMP thread count).
+    int host_concurrency = 1;
     /// Whether Kokkos OpenMP backend is enabled.
     bool has_openmp = false;
     /// Whether Kokkos CUDA backend is enabled.

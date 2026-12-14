@@ -957,6 +957,7 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
         {"execution_space", binfo.execution_space},
         {"device_memory_space", binfo.device_memory_space},
         {"concurrency", binfo.concurrency},
+        {"host_concurrency", binfo.host_concurrency},
         {"hartree",
          {{"requested", backend_name(cfg.hartree_backend)},
           {"on_device", res.profile.hartree_on_device}}},
@@ -986,7 +987,7 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
                      {"bands_s", bands_s},
                      {"tight_binding_s", tight_binding_s},
                      {"engine_s", seconds_since(kProcessStart)},
-                     {"threads", binfo.concurrency}};
+                     {"threads", binfo.host_concurrency}}; // host threads, also on GPU builds
     std::cout << out.dump(2) << '\n';
     return 0;
 }

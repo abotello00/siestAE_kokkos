@@ -179,7 +179,8 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
         b = res.backends
         stages = ", ".join(f"{k} {'device' if b[k].get('on_device') else 'host'}"
                            for k in ("hartree", "grid", "eigen", "bands_eigen") if k in b)
-        w(f"Backends: {stages} ({b.get('execution_space', '?')}, concurrency {b.get('concurrency', '?')})")
+        threads = b.get("host_concurrency", b.get("concurrency", "?"))  # older JSON: concurrency only
+        w(f"Backends: {stages} ({b.get('execution_space', '?')}, {threads} host threads)")
     # S-8: the driver time leaves out bands, exports and process start-up; show each part.
     t = res.timings
     parts = [f"SCF driver {t['total']:.2f}"]

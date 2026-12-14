@@ -516,7 +516,7 @@ def test_backends_reported_and_device_fallback_visible(tmp_path: Path) -> None:
     calc = sk.read_fdf_text(SI_FDF).calculation
     res = calc.run(threads=2, bands=sk.BandPath.from_labels("fcc", "G-X", n_points=4))
     b = res.backends
-    assert {"hartree", "grid", "eigen", "bands_eigen", "concurrency", "execution_space"} <= set(b)
+    assert {"hartree", "grid", "eigen", "bands_eigen", "concurrency", "host_concurrency", "execution_space"} <= set(b)
     assert b["eigen"]["requested"] == "auto" and b["bands_eigen"]["requested"] == "auto"
     if res.raw["backends"]["device_memory_space"] not in ("Host", "HostSpace"):
         pytest.skip("device build: the fallback warning is checked on CPU builds")
@@ -546,7 +546,7 @@ def test_time_split_driver_bands_engine_elapsed() -> None:
     assert t["bands"] > 0.0 and t["tight_binding"] == 0.0
     assert t["engine"] >= t["total"] + t["bands"]
     assert t["elapsed"] >= t["engine"]
-    assert res.raw["timing"]["threads"] == res.backends["concurrency"]
+    assert res.raw["timing"]["threads"] == res.backends["host_concurrency"]  # host threads, also on GPU builds
     text = format_report(calc, res)
     assert "Time (s): SCF driver" in text and ", bands " in text and "elapsed" in text
     assert "Wall time" not in text

@@ -119,6 +119,7 @@ BackendInfo query_backend_info() {
     info.device_memory_space = DeviceMemSpace::name();
     if (Kokkos::is_initialized()) {
         info.concurrency = ExecSpace::concurrency();
+        info.host_concurrency = HostExecSpace::concurrency();
     }
 #ifdef KOKKOS_ENABLE_OPENMP
     info.has_openmp = true;

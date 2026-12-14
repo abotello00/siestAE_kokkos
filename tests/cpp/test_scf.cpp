@@ -173,7 +173,7 @@ TEST_CASE("LapackEigenSolver trace identities and complex vs real Bloch solve",
     REQUIRE(tr_es == Catch::Approx(sol.band_energy_ha).margin(1.0e-11));
 }
 
-TEST_CASE("Eigenvalues-only solve equals solve() eigenvalues (S-5)", "[scf][eigensolver]") {
+TEST_CASE("Eigenvalues-only solve equals solve() eigenvalues (S-5)", "[scf][eigensolver][device]") {
     // Real (Gamma, zone boundary) and complex k; nspin 1, 2, 4 (non-collinear); frozen core. The
     // full solve() is the oracle; the eigenvalues-only drivers (jobz = 'N') agree to rounding.
     const Structure si = make_si_crystal();
@@ -221,6 +221,23 @@ TEST_CASE("Eigenvalues-only solve equals solve() eigenvalues (S-5)", "[scf][eige
             max_diff = std::max(max_diff, std::abs(vals[i] - full[i]));
         }
         REQUIRE(max_diff <= 1.0e-10);
+
+        // CUDA builds: the cuSOLVER eigenvalues-only path (CUSOLVER_EIG_MODE_NOVECTOR) and the
+        // device solve() against the host oracle. Without cuSOLVER the device request runs LAPACK.
+        LapackEigenSolver dev;
+        dev.set_backend(EigenBackend::Device);
+        dev.prepare(si, b, pat, st_res.overlap, kg);
+        REQUIRE(dev.uses_device_eigen(1) == query_backend_info().has_cusolver);
+        const auto dev_vals = dev.eigenvalues(h, nspin);
+        const auto dev_full = dev.solve(h, nspin, n_el, 300.0).eigenvalues;
+        REQUIRE(dev_vals.size() == full.size());
+        REQUIRE(dev_full.size() == full.size());
+        double max_dev = 0.0;
+        for (std::size_t i = 0; i < full.size(); ++i) {
+            max_dev = std::max(
+                {max_dev, std::abs(dev_vals[i] - full[i]), std::abs(dev_full[i] - full[i])});
+        }
+        REQUIRE(max_dev <= 1.0e-10);
     };
     check(basis, h1, 1, 28.0);
     check(basis, h2, 2, 28.0);
@@ -245,6 +262,11 @@ TEST_CASE("Energy-only SCF without derivatives or E is unchanged (S-6)", "[scf][
     SCFConfig cfg;
     cfg.grid_tier = GridTier::Light;
     cfg.max_scf_iter = 40;
+    // Bitwise comparison: host backends. Device runs reproduce only to ~1e-11 Ha (reduction
+    // order); the device path is compared within that in the GPU validation runs.
+    cfg.hartree_backend = HartreeBackend::Host;
+    cfg.grid_backend = GridBackend::Host;
+    cfg.eigen_backend = EigenBackend::Host;
     for (const bool sym : {false, true}) {
         cfg.enable_symmetry = sym;
         opts.keep_edm = true;
