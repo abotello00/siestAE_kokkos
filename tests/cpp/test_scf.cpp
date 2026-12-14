@@ -13,6 +13,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -170,6 +171,97 @@ TEST_CASE("LapackEigenSolver trace identities and complex vs real Bloch solve",
     REQUIRE(tr_ds == Catch::Approx(28.0).margin(1.0e-11));
     REQUIRE(tr_dh == Catch::Approx(sol.band_energy_ha).margin(1.0e-11));
     REQUIRE(tr_es == Catch::Approx(sol.band_energy_ha).margin(1.0e-11));
+}
+
+TEST_CASE("Eigenvalues-only solve equals solve() eigenvalues (S-5)", "[scf][eigensolver]") {
+    // Real (Gamma, zone boundary) and complex k; nspin 1, 2, 4 (non-collinear); frozen core. The
+    // full solve() is the oracle; the eigenvalues-only drivers (jobz = 'N') agree to rounding.
+    const Structure si = make_si_crystal();
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    BasisData basis = gen.build_basis(si, {sp_si});
+    const SparsePattern pat = build_neighbor_pattern(si, basis);
+    TwoCenterEngine tc({sp_si});
+    const auto st_res = tc.evaluate(si, basis, pat, cfg);
+    const auto nnz = static_cast<std::size_t>(pat.nnz);
+
+    KPointGrid kg;
+    kg.k_frac = {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.5}, {0.17, 0.29, 0.41}, {0.25, -0.1, 0.33}};
+    kg.weights.assign(kg.k_frac.size(), 0.25);
+
+    // H = T + 0.3 S per collinear channel (spin down shifted); non-collinear: uu = dd, a real
+    // up-down coupling 0.05 S, zero imaginary parts.
+    std::vector<double> h1 = st_res.kinetic;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h1[i] += 0.3 * st_res.overlap[i];
+    }
+    std::vector<double> h2 = h1;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h2.push_back(h1[i] + 0.02 * st_res.overlap[i]);
+    }
+    std::vector<double> h4(6 * nnz, 0.0);
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h4[i] = h1[i];
+        h4[nnz + i] = h1[i] + 0.01 * st_res.overlap[i];
+        h4[2 * nnz + i] = 0.05 * st_res.overlap[i];
+    }
+
+    const auto check = [&](const BasisData& b, const std::vector<double>& h, int nspin,
+                           double n_el) {
+        LapackEigenSolver eig;
+        eig.prepare(si, b, pat, st_res.overlap, kg);
+        const auto full = eig.solve(h, nspin, n_el, 300.0).eigenvalues;
+        const auto vals = eig.eigenvalues(h, nspin);
+        REQUIRE(vals.size() == full.size());
+        double max_diff = 0.0;
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+            max_diff = std::max(max_diff, std::abs(vals[i] - full[i]));
+        }
+        REQUIRE(max_diff <= 1.0e-10);
+    };
+    check(basis, h1, 1, 28.0);
+    check(basis, h2, 2, 28.0);
+    check(basis, h4, 4, 28.0);
+
+    basis.is_frozen_orb = basis.is_core_orb;
+    REQUIRE(std::count(basis.is_frozen_orb.begin(), basis.is_frozen_orb.end(), 1) > 0);
+    check(basis, h1, 1, 28.0);
+    check(basis, h2, 2, 28.0);
+    check(basis, h4, 4, 28.0);
+}
+
+TEST_CASE("Energy-only SCF without derivatives or E is unchanged (S-6)", "[scf][driver]") {
+    // Without forces the driver skips the two-centre derivatives and, with keep_edm off, the
+    // energy-density matrix; the SCF trajectory must not change.
+    const Structure si = make_si_crystal();
+    SCFDriver driver;
+    SCFRunOptions opts;
+    opts.basis_options.tier = BasisTier::SZ;
+    opts.kmesh = {2, 2, 2};
+    opts.compute_forces_stress = false;
+    SCFConfig cfg;
+    cfg.grid_tier = GridTier::Light;
+    cfg.max_scf_iter = 40;
+    for (const bool sym : {false, true}) {
+        cfg.enable_symmetry = sym;
+        opts.keep_edm = true;
+        const auto ref = driver.run(si, cfg, opts);
+        opts.keep_edm = false;
+        const auto lean = driver.run(si, cfg, opts);
+        REQUIRE(ref.state.outcome == SCFOutcome::Converged);
+        REQUIRE(lean.state.outcome == SCFOutcome::Converged);
+        REQUIRE(lean.state.iteration == ref.state.iteration);
+        REQUIRE(lean.observables.final_post_scf_free_e == ref.observables.final_post_scf_free_e);
+        REQUIRE(lean.eigenvalues_ha == ref.eigenvalues_ha);
+        REQUIRE(lean.dm_out == ref.dm_out);
+        REQUIRE(lean.observables.mulliken_charges == ref.observables.mulliken_charges);
+        REQUIRE(ref.edm_out.size() == ref.dm_out.size());
+        REQUIRE(lean.edm_out.empty());
+        REQUIRE_FALSE(lean.observables.forces_stress_computed);
+    }
 }
 
 TEST_CASE("End-to-end SCF convergence across mixers, spin polarization, and Atomic ZORA",

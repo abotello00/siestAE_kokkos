@@ -70,7 +70,8 @@ bool device_eigen_available() noexcept {
     return true;
 }
 
-void device_syevd(int n, double* a, double* w) {
+void device_syevd(int n, double* a, double* w, bool vectors) {
+    const auto mode = vectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
     const std::lock_guard<std::mutex> lock(g_mutex);
     const auto nn = static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
     const auto nu = static_cast<std::size_t>(n);
@@ -80,22 +81,25 @@ void device_syevd(int n, double* a, double* w) {
     DevI d_info("skk_eig_info", 1);
     Kokkos::deep_copy(d_a, HostD(a, nn));
     int lwork = 0;
-    check(cusolverDnDsyevd_bufferSize(h, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n,
-                                      d_a.data(), n, d_w.data(), &lwork),
+    check(cusolverDnDsyevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, d_a.data(), n, d_w.data(),
+                                      &lwork),
           "Dsyevd workspace query");
     DevD d_work = dev_buffer("skk_eig_work", static_cast<std::size_t>(lwork > 0 ? lwork : 1));
-    check(cusolverDnDsyevd(h, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n, d_a.data(), n,
-                           d_w.data(), d_work.data(), lwork, d_info.data()),
+    check(cusolverDnDsyevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, d_a.data(), n, d_w.data(),
+                           d_work.data(), lwork, d_info.data()),
           "Dsyevd");
     if (const int info = info_value(d_info); info != 0) {
         throw std::runtime_error("cuSOLVER Dsyevd diagonalization failed (info " +
                                  std::to_string(info) + ").");
     }
-    Kokkos::deep_copy(HostD(a, nn), d_a);
+    if (vectors) {
+        Kokkos::deep_copy(HostD(a, nn), d_a);
+    }
     Kokkos::deep_copy(HostD(w, nu), d_w);
 }
 
-void device_heevd(int n, std::complex<double>* a, double* w) {
+void device_heevd(int n, std::complex<double>* a, double* w, bool vectors) {
+    const auto mode = vectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
     const std::lock_guard<std::mutex> lock(g_mutex);
     const auto nn2 = 2 * static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
     const auto nu = static_cast<std::size_t>(n);
@@ -106,19 +110,20 @@ void device_heevd(int n, std::complex<double>* a, double* w) {
     Kokkos::deep_copy(d_a, HostD(reinterpret_cast<double*>(a), nn2));
     auto* za = reinterpret_cast<cuDoubleComplex*>(d_a.data());
     int lwork = 0;
-    check(cusolverDnZheevd_bufferSize(h, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n, za, n,
-                                      d_w.data(), &lwork),
-          "Zheevd workspace query");
+    check(
+        cusolverDnZheevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, d_w.data(), &lwork),
+        "Zheevd workspace query");
     DevD d_work = dev_buffer("skk_eig_work", 2 * static_cast<std::size_t>(lwork > 0 ? lwork : 1));
-    check(cusolverDnZheevd(h, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n, za, n,
-                           d_w.data(), reinterpret_cast<cuDoubleComplex*>(d_work.data()), lwork,
-                           d_info.data()),
+    check(cusolverDnZheevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, d_w.data(),
+                           reinterpret_cast<cuDoubleComplex*>(d_work.data()), lwork, d_info.data()),
           "Zheevd");
     if (const int info = info_value(d_info); info != 0) {
         throw std::runtime_error("cuSOLVER Zheevd diagonalization failed (info " +
                                  std::to_string(info) + ").");
     }
-    Kokkos::deep_copy(HostD(reinterpret_cast<double*>(a), nn2), d_a);
+    if (vectors) {
+        Kokkos::deep_copy(HostD(reinterpret_cast<double*>(a), nn2), d_a);
+    }
     Kokkos::deep_copy(HostD(w, nu), d_w);
 }
 
@@ -128,11 +133,11 @@ bool device_eigen_available() noexcept {
     return false;
 }
 
-void device_syevd(int, double*, double*) {
+void device_syevd(int, double*, double*, bool) {
     throw std::runtime_error("This build has no device eigensolver (CUDA with cuSOLVER).");
 }
 
-void device_heevd(int, std::complex<double>*, double*) {
+void device_heevd(int, std::complex<double>*, double*, bool) {
     throw std::runtime_error("This build has no device eigensolver (CUDA with cuSOLVER).");
 }
 

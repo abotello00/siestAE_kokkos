@@ -102,7 +102,8 @@ ForceStressResult compute_variational_forces_and_stress(
     integrals::TwoCenterDerivativeResult local_tc_der;
     const integrals::TwoCenterDerivativeResult* tc_der_ptr =
         (reuse != nullptr) ? reuse->tc_der : nullptr;
-    if (tc_der_ptr == nullptr) {
+    // A reused result without derivatives (energy-only two-centre pass, S-6) is recomputed.
+    if (tc_der_ptr == nullptr || tc_der_ptr->d_overlap.size() != tc_der_ptr->overlap.size()) {
         const integrals::TwoCenterEngine tc_engine(species);
         local_tc_der = tc_engine.evaluate_with_derivatives(structure, basis, pattern);
         tc_der_ptr = &local_tc_der;

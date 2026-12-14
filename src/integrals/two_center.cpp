@@ -516,14 +516,21 @@ core::TwoCenterResult TwoCenterEngine::evaluate(const core::Structure& structure
                                                 const core::BasisData& basis,
                                                 const core::SparsePattern& pattern,
                                                 const core::SCFConfig&) const {
-    const auto full = evaluate_with_derivatives(structure, basis, pattern);
-    return {full.overlap, full.kinetic};
+    auto vals = evaluate_matrices(structure, basis, pattern, false);
+    return {std::move(vals.overlap), std::move(vals.kinetic)};
 }
 
 TwoCenterDerivativeResult
 TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
                                            const core::BasisData& basis,
                                            const core::SparsePattern& pattern) const {
+    return evaluate_matrices(structure, basis, pattern, true);
+}
+
+TwoCenterDerivativeResult TwoCenterEngine::evaluate_matrices(const core::Structure& structure,
+                                                             const core::BasisData& basis,
+                                                             const core::SparsePattern& pattern,
+                                                             bool with_derivatives) const {
     structure.validate();
     basis.validate();
     pattern.validate();
@@ -637,8 +644,10 @@ TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
     const auto nnz = static_cast<std::size_t>(pattern.nnz);
     out.overlap.assign(nnz, 0.0);
     out.kinetic.assign(nnz, 0.0);
-    out.d_overlap.assign(nnz, {0.0, 0.0, 0.0});
-    out.d_kinetic.assign(nnz, {0.0, 0.0, 0.0});
+    if (with_derivatives) {
+        out.d_overlap.assign(nnz, {0.0, 0.0, 0.0});
+        out.d_kinetic.assign(nnz, {0.0, 0.0, 0.0});
+    }
 
     const auto& A = structure.cell;
     // Evaluate all CSR edges in parallel over rows on HostExecSpace (splines are host structs)
@@ -683,7 +692,8 @@ TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
                     continue;
                 }
                 const int l_max = l1 + l2;
-                core::real_solid_harmonics_and_grad(rx, ry, rz, l_max, c_lm, dc_lm);
+                core::real_solid_harmonics_and_grad(rx, ry, rz, l_max, c_lm,
+                                                    with_derivatives ? dc_lm : nullptr);
 
                 double s_val = 0.0;
                 double t_val = 0.0;
@@ -699,8 +709,8 @@ TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
                     const auto lu = static_cast<std::size_t>(L);
                     double dgs = 0.0;
                     double dgt = 0.0;
-                    const double gs = ps.s_L[lu].eval(R, &dgs);
-                    const double gt = ps.t_L[lu].eval(R, &dgt);
+                    const double gs = ps.s_L[lu].eval(R, with_derivatives ? &dgs : nullptr);
+                    const double gt = ps.t_L[lu].eval(R, with_derivatives ? &dgt : nullptr);
 
                     for (int M = -L; M <= L; ++M) {
                         const double g_coeff = gaunt.get(l1, m1, l2, m2, L, M);
@@ -716,6 +726,9 @@ TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
 
                         s_val += pre * clm * gs;
                         t_val += pre * clm * gt;
+                        if (!with_derivatives) {
+                            continue;
+                        }
 
                         ds[0] += pre * (gs * dcx + clm * dgs * rhat[0]);
                         ds[1] += pre * (gs * dcy + clm * dgs * rhat[1]);
@@ -735,8 +748,10 @@ TwoCenterEngine::evaluate_with_derivatives(const core::Structure& structure,
                 }
                 out.overlap[eu] = s_val;
                 out.kinetic[eu] = t_val;
-                out.d_overlap[eu] = {ds[0], ds[1], ds[2]};
-                out.d_kinetic[eu] = {dt[0], dt[1], dt[2]};
+                if (with_derivatives) {
+                    out.d_overlap[eu] = {ds[0], ds[1], ds[2]};
+                    out.d_kinetic[eu] = {dt[0], dt[1], dt[2]};
+                }
             }
         });
     Kokkos::fence();

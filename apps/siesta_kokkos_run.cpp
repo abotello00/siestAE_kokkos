@@ -666,29 +666,59 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-/// Non-self-consistent eigenvalues of the converged \f$H[D_{\text{out}}]\f$ at given k-points.
+/// Overlap factors kept per band chunk: at most this many bytes (complex n_orb x n_orb per
+/// k-point), so long band paths of large cells do not hold every k-point at once (review S-5).
+constexpr std::size_t kBandChunkBytes = std::size_t{256} << 20;
+
+/// Non-self-consistent eigenvalues of the converged \f$H[D_{\text{out}}]\f$ at given k-points:
+/// eigenvalues only (no vectors, occupations or density matrices), in chunks of k-points of at
+/// most \c kBandChunkBytes of overlap factors, or \p chunk_k points when positive.
 json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
                               const siesta_kokkos::core::Structure& structure,
                               const siesta_kokkos::core::SCFConfig& config,
-                              const std::vector<std::array<double, 3>>& k_frac) {
+                              const std::vector<std::array<double, 3>>& k_frac, int chunk_k = 0) {
     json bands = {{"kpoints", k_frac}};
     if (k_frac.empty()) {
         bands["eigenvalues_ha"] = json::array();
         return bands;
     }
-    siesta_kokkos::scf::KPointGrid kg;
-    kg.k_frac = k_frac;
-    kg.weights.assign(k_frac.size(), 1.0 / static_cast<double>(k_frac.size()));
+    const bool is_nc = (config.nspin == 4 || config.nspin == 8);
+    const std::size_t n_blk = is_nc ? 1 : static_cast<std::size_t>(config.nspin);
+    const auto n_orb = static_cast<std::size_t>(res.basis.n_orb);
+    std::size_t chunk = chunk_k > 0
+                            ? static_cast<std::size_t>(chunk_k)
+                            : std::max<std::size_t>(1, kBandChunkBytes / (16 * n_orb * n_orb));
+    chunk = std::min(chunk, k_frac.size());
+
     siesta_kokkos::scf::LapackEigenSolver solver;
     solver.set_backend(config.eigen_backend); // S-4: the SCF's eigensolver backend, not Auto
-    solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
-    const auto sol =
-        solver.solve(res.h_out, config.nspin, res.n_electrons, config.electronic_temperature_k);
-    const bool is_nc = (config.nspin == 4 || config.nspin == 8);
+    // Per chunk the values come [block][k][state]; gather them into [block][k][state] overall.
+    std::vector<std::vector<double>> per_blk(n_blk);
+    std::size_t n_states = 0;
+    for (std::size_t k0 = 0; k0 < k_frac.size(); k0 += chunk) {
+        const std::size_t k1 = std::min(k_frac.size(), k0 + chunk);
+        siesta_kokkos::scf::KPointGrid kg;
+        kg.k_frac.assign(k_frac.begin() + static_cast<std::ptrdiff_t>(k0),
+                         k_frac.begin() + static_cast<std::ptrdiff_t>(k1));
+        kg.weights.assign(k1 - k0, 1.0 / static_cast<double>(k_frac.size()));
+        solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
+        const std::vector<double> ev = solver.eigenvalues(res.h_out, config.nspin);
+        n_states = ev.size() / (n_blk * (k1 - k0));
+        const std::size_t per = (k1 - k0) * n_states;
+        for (std::size_t b = 0; b < n_blk; ++b) {
+            per_blk[b].insert(per_blk[b].end(), ev.begin() + static_cast<std::ptrdiff_t>(b * per),
+                              ev.begin() + static_cast<std::ptrdiff_t>((b + 1) * per));
+        }
+    }
+    std::vector<double> flat;
+    flat.reserve(n_blk * k_frac.size() * n_states);
+    for (const auto& v : per_blk) {
+        flat.insert(flat.end(), v.begin(), v.end());
+    }
+    bands["eigenvalues_ha"] = nest_eigenvalues(flat, n_blk, k_frac.size());
     bands["eigen_on_device"] =
         solver.uses_device_eigen(is_nc ? 2 * res.basis.n_orb : res.basis.n_orb);
-    const std::size_t n_blk = is_nc ? 1 : static_cast<std::size_t>(config.nspin);
-    bands["eigenvalues_ha"] = nest_eigenvalues(sol.eigenvalues, n_blk, k_frac.size());
+    bands["chunk_kpoints"] = chunk;
     return bands;
 }
 
@@ -758,8 +788,8 @@ void apply_config_options(const json& jc, siesta_kokkos::scf::SCFRunOptions& opt
         "compute_forces_stress", "kshift", "net_charge", "energy_shift_ha", "energy_shift_tm_ha",
         "energy_shift_heavy_ha", "split_norm", "semicore_zeta", "soc_core_j_half", "taper_onset",
         "spectrum_tier", "spectrum_per_l", "spectrum_rc_bohr", "valence_rcuts_bohr", "grid_n_rad",
-        "grid_n_ang", "e_tol_ha", "tight_binding_output", "band_kpoints", "provisional_exports",
-        "pressure_ha_per_bohr3", "max_opt_evals"};
+        "grid_n_ang", "e_tol_ha", "tight_binding_output", "band_kpoints", "band_chunk_kpoints",
+        "provisional_exports", "pressure_ha_per_bohr3", "max_opt_evals"};
     std::vector<std::string> unknown;
     for (const auto& item : jc.items()) {
         if (kKnown.count(item.key()) == 0) {
@@ -864,6 +894,8 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
     if (root.contains("config")) {
         apply_config_options(root.at("config"), opts, case_in);
     }
+    // Nothing reads the energy-density matrix of an energy-only run here (review S-6).
+    opts.keep_edm = false;
 
     siesta_kokkos::scf::SCFDriver driver;
     const auto res = driver.run(case_in.structure, case_in.config, opts);
@@ -903,7 +935,8 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
         if (exports_allowed) {
             const auto t_bands = std::chrono::steady_clock::now();
             const auto band_k = jcfg.at("band_kpoints").get<std::vector<std::array<double, 3>>>();
-            out["bands"] = compute_band_eigenvalues(res, case_in.structure, case_in.config, band_k);
+            out["bands"] = compute_band_eigenvalues(res, case_in.structure, case_in.config, band_k,
+                                                    jcfg.value("band_chunk_kpoints", 0));
             bands_s = seconds_since(t_bands);
         } else {
             skipped.push_back("bands");

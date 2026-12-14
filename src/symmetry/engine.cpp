@@ -199,7 +199,7 @@ hartree::MultipoleSymmetryMap NativeSymmetryEngine::make_multipole_symmetry_map(
 integrals::TwoCenterDerivativeResult NativeSymmetryEngine::evaluate_irreducible_two_center(
     const integrals::TwoCenterEngine& tc_engine, const core::Structure& structure,
     const core::BasisData& basis, const core::SparsePattern& pattern, std::size_t* out_irred_blocks,
-    std::size_t* out_total_blocks) const {
+    std::size_t* out_total_blocks, bool with_derivatives) const {
     structure.validate();
     basis.validate();
     pattern.validate();
@@ -369,14 +369,16 @@ integrals::TwoCenterDerivativeResult NativeSymmetryEngine::evaluate_irreducible_
     rep_pat.validate();
 
     const integrals::TwoCenterDerivativeResult rep_res =
-        tc_engine.evaluate_with_derivatives(structure, basis, rep_pat);
+        tc_engine.evaluate_matrices(structure, basis, rep_pat, with_derivatives);
 
     integrals::TwoCenterDerivativeResult out;
     const auto nnz_u = static_cast<std::size_t>(pattern.nnz);
     out.overlap.assign(nnz_u, 0.0);
     out.kinetic.assign(nnz_u, 0.0);
-    out.d_overlap.assign(nnz_u, {0.0, 0.0, 0.0});
-    out.d_kinetic.assign(nnz_u, {0.0, 0.0, 0.0});
+    if (with_derivatives) {
+        out.d_overlap.assign(nnz_u, {0.0, 0.0, 0.0});
+        out.d_kinetic.assign(nnz_u, {0.0, 0.0, 0.0});
+    }
 
     Kokkos::parallel_for(
         "siesta_kokkos_unfold_tc", Kokkos::RangePolicy<core::HostExecSpace>(0, n_rep),
@@ -398,8 +400,10 @@ integrals::TwoCenterDerivativeResult NativeSymmetryEngine::evaluate_irreducible_
                             static_cast<std::size_t>(re_idx[static_cast<std::size_t>(k)]);
                         out.overlap[de] = rep_res.overlap[se];
                         out.kinetic[de] = rep_res.kinetic[se];
-                        out.d_overlap[de] = rep_res.d_overlap[se];
-                        out.d_kinetic[de] = rep_res.d_kinetic[se];
+                        if (with_derivatives) {
+                            out.d_overlap[de] = rep_res.d_overlap[se];
+                            out.d_kinetic[de] = rep_res.d_kinetic[se];
+                        }
                     }
                     continue;
                 }
@@ -426,6 +430,9 @@ integrals::TwoCenterDerivativeResult NativeSymmetryEngine::evaluate_irreducible_
                                     re_idx[static_cast<std::size_t>(m * d2 + n)]);
                                 sv += w * rep_res.overlap[se];
                                 tv += w * rep_res.kinetic[se];
+                                if (!with_derivatives) {
+                                    continue;
+                                }
                                 for (int d = 0; d < 3; ++d) {
                                     vds[d] +=
                                         w * rep_res.d_overlap[se][static_cast<std::size_t>(d)];
@@ -438,6 +445,9 @@ integrals::TwoCenterDerivativeResult NativeSymmetryEngine::evaluate_irreducible_
                             dst_sb.edges[static_cast<std::size_t>(a * d2 + b)]);
                         out.overlap[de] = sv;
                         out.kinetic[de] = tv;
+                        if (!with_derivatives) {
+                            continue;
+                        }
                         for (int c = 0; c < 3; ++c) {
                             out.d_overlap[de][static_cast<std::size_t>(c)] =
                                 C[static_cast<std::size_t>(3 * c + 0)] * vds[0] +

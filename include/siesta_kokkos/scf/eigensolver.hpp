@@ -111,7 +111,8 @@ struct KPointGrid {
  * Returned by \c LapackEigenSolver::solve().
  *
  * @par Invariants
- * - \c dm_sparse.size() == \c edm_sparse.size() == \c nspin * pattern.nnz.
+ * - \c dm_sparse.size() == \c nspin * pattern.nnz; \c edm_sparse the same, or empty when the
+ *   solver was told not to build it (\c LapackEigenSolver::set_compute_edm).
  *
  * @par SIESTA/AE Mapping
  * Combines outputs of SIESTA \c diagk and \c fermid.
@@ -279,10 +280,39 @@ public:
     [[nodiscard]] EigenSolveResult solve(const std::vector<double>& h_sparse, int nspin,
                                          double n_electrons, double temp_k) const;
 
+    /**
+     * @brief Eigenvalues only of \f$H(\mathbf{k}) C = S(\mathbf{k}) C \varepsilon\f$ at the
+     * prepared k-points (band structures; review S-5).
+     *
+     * @par Algorithm
+     * The diagonalisation of \c solve() (same overlap factors, Lowdin fallback and frozen-core
+     * reduction) with \c jobz = 'N' (cuSOLVER \c NOVECTOR on the device); no eigenvectors,
+     * occupations, density matrices or Mulliken populations.
+     *
+     * @param h_sparse Sparse real-space Hamiltonian, as for \c solve().
+     * @param nspin Spin mode, as for \c solve().
+     * @return Eigenvalues in Hartree, flat `[block][k][state]` in the order of
+     *         \c EigenSolveResult::eigenvalues (valence states only with a frozen core).
+     *
+     * @par Invariants
+     * - Equal to \c solve().eigenvalues to rounding (the LAPACK drivers differ only in whether
+     *   vectors are formed).
+     *
+     * @par SIESTA/AE Mapping
+     * SIESTA \c bands (eigenvalues only at the band-line k-points).
+     */
+    [[nodiscard]] std::vector<double> eigenvalues(const std::vector<double>& h_sparse,
+                                                  int nspin) const;
+
     /// Where the dense eigen-decompositions run (R-E2 follow-up): \c Auto uses the GPU (cuSOLVER)
     /// on CUDA builds for dimensions of at least \c kDeviceEigenMinDim, \c Device for every
     /// dimension, \c Host always LAPACK. Without cuSOLVER everything stays on LAPACK.
     void set_backend(core::EigenBackend backend) noexcept { backend_ = backend; }
+
+    /// Whether \c solve() builds the energy-density matrix \c edm_sparse (default true). Off for
+    /// runs without forces or stress, where nothing reads it: one GEMM per (spin, k) and its
+    /// sparse accumulation fewer; \c edm_sparse is then empty (review S-6).
+    void set_compute_edm(bool on) noexcept { compute_edm_ = on; }
 
     /// Smallest problem dimension diagonalised on the GPU under \c EigenBackend::Auto.
     static constexpr int kDeviceEigenMinDim = 1024;
@@ -320,7 +350,15 @@ public:
     }
 
 private:
+    /// Eigenpairs of one (spin, k) block (defined in eigensolver.cpp).
+    struct SolvedState;
+    /// The (spin, k) eigen-decompositions shared by solve() and eigenvalues(); eigenvectors and
+    /// frozen-core terms only when \p vectors.
+    [[nodiscard]] std::vector<SolvedState> diagonalize(const std::vector<double>& h_sparse,
+                                                       int nspin, bool vectors) const;
+
     core::EigenBackend backend_ = core::EigenBackend::Auto;
+    bool compute_edm_ = true;
     bool is_prepared_ = false;
     core::Structure structure_;
     core::BasisData basis_;

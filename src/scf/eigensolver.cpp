@@ -76,14 +76,16 @@ bool is_half_integer_k(const std::array<double, 3>& k) noexcept {
     return true;
 }
 
-void lapack_dsyevd(int n, double* a_col, std::vector<double>& evals) {
+/// Eigenvalues (and, when \p vectors, eigenvectors in place) of a real symmetric matrix.
+void lapack_dsyevd(int n, double* a_col, std::vector<double>& evals, bool vectors = true) {
+    const char* jobz = vectors ? "V" : "N";
     evals.assign(static_cast<std::size_t>(n), 0.0);
     int info = 0;
     int lwork = -1;
     int liwork = -1;
     double wk_opt = 0.0;
     int iwk_opt = 0;
-    dsyevd_("V", "U", &n, a_col, &n, evals.data(), &wk_opt, &lwork, &iwk_opt, &liwork, &info);
+    dsyevd_(jobz, "U", &n, a_col, &n, evals.data(), &wk_opt, &lwork, &iwk_opt, &liwork, &info);
     if (info != 0) {
         throw std::runtime_error("LAPACK dsyevd workspace query failed.");
     }
@@ -91,14 +93,17 @@ void lapack_dsyevd(int n, double* a_col, std::vector<double>& evals) {
     liwork = std::max(1, iwk_opt);
     std::vector<double> work(static_cast<std::size_t>(lwork));
     std::vector<int> iwork(static_cast<std::size_t>(liwork));
-    dsyevd_("V", "U", &n, a_col, &n, evals.data(), work.data(), &lwork, iwork.data(), &liwork,
+    dsyevd_(jobz, "U", &n, a_col, &n, evals.data(), work.data(), &lwork, iwork.data(), &liwork,
             &info);
     if (info != 0) {
         throw std::runtime_error("LAPACK dsyevd diagonalization failed.");
     }
 }
 
-void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& evals) {
+/// As lapack_dsyevd for a complex Hermitian matrix.
+void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& evals,
+                   bool vectors = true) {
+    const char* jobz = vectors ? "V" : "N";
     evals.assign(static_cast<std::size_t>(n), 0.0);
     int info = 0;
     int lwork = -1;
@@ -107,7 +112,7 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
     double wk_opt[2]{0.0, 0.0};
     double rwk_opt = 0.0;
     int iwk_opt = 0;
-    zheevd_("V", "U", &n, reinterpret_cast<double*>(a_col), &n, evals.data(), wk_opt, &lwork,
+    zheevd_(jobz, "U", &n, reinterpret_cast<double*>(a_col), &n, evals.data(), wk_opt, &lwork,
             &rwk_opt, &lrwork, &iwk_opt, &liwork, &info);
     if (info != 0) {
         throw std::runtime_error("LAPACK zheevd workspace query failed.");
@@ -118,7 +123,7 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
     std::vector<std::complex<double>> work(static_cast<std::size_t>(lwork));
     std::vector<double> rwork(static_cast<std::size_t>(lrwork));
     std::vector<int> iwork(static_cast<std::size_t>(liwork));
-    zheevd_("V", "U", &n, reinterpret_cast<double*>(a_col), &n, evals.data(),
+    zheevd_(jobz, "U", &n, reinterpret_cast<double*>(a_col), &n, evals.data(),
             reinterpret_cast<double*>(work.data()), &lwork, rwork.data(), &lrwork, iwork.data(),
             &liwork, &info);
     if (info != 0) {
@@ -126,23 +131,25 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
     }
 }
 
-/// Eigen-decomposition on the device (cuSOLVER) when \p device, else LAPACK.
-void dense_eig(int n, double* a, std::vector<double>& w, bool device) {
+/// Eigen-decomposition on the device (cuSOLVER) when \p device, else LAPACK; eigenvalues only
+/// (\p a destroyed) unless \p vectors.
+void dense_eig(int n, double* a, std::vector<double>& w, bool device, bool vectors = true) {
     if (!device) {
-        lapack_dsyevd(n, a, w);
+        lapack_dsyevd(n, a, w, vectors);
         return;
     }
     w.assign(static_cast<std::size_t>(n), 0.0);
-    detail::device_syevd(n, a, w.data());
+    detail::device_syevd(n, a, w.data(), vectors);
 }
 
-void dense_eig(int n, std::complex<double>* a, std::vector<double>& w, bool device) {
+void dense_eig(int n, std::complex<double>* a, std::vector<double>& w, bool device,
+               bool vectors = true) {
     if (!device) {
-        lapack_zheevd(n, a, w);
+        lapack_zheevd(n, a, w, vectors);
         return;
     }
     w.assign(static_cast<std::size_t>(n), 0.0);
-    detail::device_heevd(n, a, w.data());
+    detail::device_heevd(n, a, w.data(), vectors);
 }
 
 /// Distinct lattice translations of the CSR edges and, per edge, the index of its translation.
@@ -234,20 +241,27 @@ void assemble_bloch_cplx(int n_orb, const core::SparsePattern& pattern, const do
  * \f$D_{\mu\nu} = \sum_m w_m c_{\mu m} c_{\nu m}\f$ and
  * \f$E_{\mu\nu} = \sum_m w_m \varepsilon_m c_{\mu m} c_{\nu m}\f$ with \f$w_m = w_k f_m\f$,
  * summed over states with \f$w_m > 0\f$ only. `c` is column-major `rows x n_states`; `d`/`e`
- * are returned column-major `rows x rows` (`d[mu + nu * rows]`).
+ * are returned column-major `rows x rows` (`d[mu + nu * rows]`). Without \p with_e, \p e is
+ * left empty (no second GEMM).
  */
 void weighted_density_real(int rows, int n_states, const double* c, const std::vector<double>& occ,
                            const std::vector<double>& evals, double wk, std::vector<double>& d,
-                           std::vector<double>& e) {
+                           std::vector<double>& e, bool with_e = true) {
     const auto ru = static_cast<std::size_t>(rows);
     d.assign(ru * ru, 0.0);
-    e.assign(ru * ru, 0.0);
+    if (with_e) {
+        e.assign(ru * ru, 0.0);
+    } else {
+        e.clear();
+    }
     std::vector<double> c_p;
     std::vector<double> c_w;
     std::vector<double> c_e;
     c_p.reserve(ru * static_cast<std::size_t>(n_states));
     c_w.reserve(c_p.capacity());
-    c_e.reserve(c_p.capacity());
+    if (with_e) {
+        c_e.reserve(c_p.capacity());
+    }
     int k = 0;
     for (int m = 0; m < n_states; ++m) {
         const auto mu = static_cast<std::size_t>(m);
@@ -260,7 +274,9 @@ void weighted_density_real(int rows, int n_states, const double* c, const std::v
         for (std::size_t i = 0; i < ru; ++i) {
             c_p.push_back(cm[i]);
             c_w.push_back(w_f * cm[i]);
-            c_e.push_back(w_fe * cm[i]);
+            if (with_e) {
+                c_e.push_back(w_fe * cm[i]);
+            }
         }
         ++k;
     }
@@ -271,8 +287,10 @@ void weighted_density_real(int rows, int n_states, const double* c, const std::v
     const double zero = 0.0;
     dgemm_("N", "T", &rows, &rows, &k, &one, c_w.data(), &rows, c_p.data(), &rows, &zero, d.data(),
            &rows);
-    dgemm_("N", "T", &rows, &rows, &k, &one, c_e.data(), &rows, c_p.data(), &rows, &zero, e.data(),
-           &rows);
+    if (with_e) {
+        dgemm_("N", "T", &rows, &rows, &k, &one, c_e.data(), &rows, c_p.data(), &rows, &zero,
+               e.data(), &rows);
+    }
 }
 
 /**
@@ -283,16 +301,22 @@ void weighted_density_real(int rows, int n_states, const double* c, const std::v
 void weighted_density_cplx(int rows, int n_states, const std::complex<double>* c,
                            const std::vector<double>& occ, const std::vector<double>& evals,
                            double wk, std::vector<std::complex<double>>& d,
-                           std::vector<std::complex<double>>& e) {
+                           std::vector<std::complex<double>>& e, bool with_e = true) {
     const auto ru = static_cast<std::size_t>(rows);
     d.assign(ru * ru, {0.0, 0.0});
-    e.assign(ru * ru, {0.0, 0.0});
+    if (with_e) {
+        e.assign(ru * ru, {0.0, 0.0});
+    } else {
+        e.clear();
+    }
     std::vector<std::complex<double>> c_p;
     std::vector<std::complex<double>> c_w;
     std::vector<std::complex<double>> c_e;
     c_p.reserve(ru * static_cast<std::size_t>(n_states));
     c_w.reserve(c_p.capacity());
-    c_e.reserve(c_p.capacity());
+    if (with_e) {
+        c_e.reserve(c_p.capacity());
+    }
     int k = 0;
     for (int m = 0; m < n_states; ++m) {
         const auto mu = static_cast<std::size_t>(m);
@@ -305,7 +329,9 @@ void weighted_density_cplx(int rows, int n_states, const std::complex<double>* c
         for (std::size_t i = 0; i < ru; ++i) {
             c_p.push_back(cm[i]);
             c_w.push_back(w_f * cm[i]);
-            c_e.push_back(w_fe * cm[i]);
+            if (with_e) {
+                c_e.push_back(w_fe * cm[i]);
+            }
         }
         ++k;
     }
@@ -317,9 +343,11 @@ void weighted_density_cplx(int rows, int n_states, const std::complex<double>* c
     zgemm_("N", "C", &rows, &rows, &k, one, reinterpret_cast<const double*>(c_w.data()), &rows,
            reinterpret_cast<const double*>(c_p.data()), &rows, zero,
            reinterpret_cast<double*>(d.data()), &rows);
-    zgemm_("N", "C", &rows, &rows, &k, one, reinterpret_cast<const double*>(c_e.data()), &rows,
-           reinterpret_cast<const double*>(c_p.data()), &rows, zero,
-           reinterpret_cast<double*>(e.data()), &rows);
+    if (with_e) {
+        zgemm_("N", "C", &rows, &rows, &k, one, reinterpret_cast<const double*>(c_e.data()), &rows,
+               reinterpret_cast<const double*>(c_p.data()), &rows, zero,
+               reinterpret_cast<double*>(e.data()), &rows);
+    }
 }
 
 /// Smallest dense eigenproblem dimension for which LapackEigenSolver lets OpenBLAS use all host
@@ -399,8 +427,8 @@ template <> struct Dense<double> {
         const double one = 1.0;
         dtrsm_(side, "L", trans, "N", &m, &n, &one, l, &ldl, b, &ldb);
     }
-    static void eig(int n, double* a, std::vector<double>& w, bool device) {
-        dense_eig(n, a, w, device);
+    static void eig(int n, double* a, std::vector<double>& w, bool device, bool vectors = true) {
+        dense_eig(n, a, w, device, vectors);
     }
 };
 
@@ -446,8 +474,8 @@ template <> struct Dense<std::complex<double>> {
         ztrsm_(side, "L", trans, "N", &m, &n, reinterpret_cast<const double*>(&one),
                reinterpret_cast<const double*>(l), &ldl, reinterpret_cast<double*>(b), &ldb);
     }
-    static void eig(int n, C* a, std::vector<double>& w, bool device) {
-        dense_eig(n, a, w, device);
+    static void eig(int n, C* a, std::vector<double>& w, bool device, bool vectors = true) {
+        dense_eig(n, a, w, device, vectors);
     }
 };
 
@@ -521,12 +549,13 @@ void frozen_core_factors(int n, const std::vector<T>& s, const std::vector<int>&
 /// Valence states of one (spin, k) block with a frozen core. \p h is the full dim x dim Bloch
 /// Hamiltonian; on return \p c holds the dim x n_v states c = (x; -Z x) in full-basis
 /// coefficients, \p g = c^H H_{:,c} S_cc^{-1} (n_v x n_c), \p wcc = S_cc^{-1} H_cc S_cc^{-1} and
-/// \p tr_core = Tr[S_cc^{-1} H_cc] (the core band energy per spin state).
+/// \p tr_core = Tr[S_cc^{-1} H_cc] (the core band energy per spin state). Without \p vectors only
+/// \p evals is set.
 template <class T>
 void frozen_core_solve(int dim, std::vector<T> h, const std::vector<int>& vi,
                        const std::vector<int>& ci, const T* sinv, const T* z, const T* chol,
                        std::vector<double>& evals, std::vector<T>& c, std::vector<T>& g,
-                       std::vector<T>& wcc, double& tr_core, bool device_eig) {
+                       std::vector<T>& wcc, double& tr_core, bool device_eig, bool vectors = true) {
     const auto du = static_cast<std::size_t>(dim);
     const int nv = static_cast<int>(vi.size());
     const int nc = static_cast<int>(ci.size());
@@ -557,7 +586,10 @@ void frozen_core_solve(int dim, std::vector<T> h, const std::vector<int>& vi,
     Dense<T>::trsm("L", "N", nv, nv, chol, nv, hr.data(), nv);
     Dense<T>::trsm("R", Dense<T>::kAdj, nv, nv, chol, nv, hr.data(), nv);
     hermitize(nv, hr);
-    Dense<T>::eig(nv, hr.data(), evals, device_eig);
+    Dense<T>::eig(nv, hr.data(), evals, device_eig, vectors);
+    if (!vectors) {
+        return;
+    }
     Dense<T>::trsm("L", Dense<T>::kAdj, nv, nv, chol, nv, hr.data(), nv);
     // c = (x; -Z x).
     std::vector<T> zx(ncu * nvu);
@@ -593,16 +625,19 @@ void frozen_core_solve(int dim, std::vector<T> h, const std::vector<int>& vi,
 
 /// Adds the frozen core to the dense density and energy-density matrices of one (spin, k) block:
 /// D += wk D_c, E += wk D_c H D_c + (D_v H D_c + h.c.) with D_v H D_c = sum_m wk f_m c_m g_m.
+/// Without \p with_e only D.
 template <class T>
 void add_frozen_core_density(int dim, const std::vector<int>& ci, double wk,
                              const std::vector<double>& occ, const T* sinv, const T* wcc,
                              const std::vector<T>& c, const std::vector<T>& g, std::vector<T>& d,
-                             std::vector<T>& e) {
+                             std::vector<T>& e, bool with_e = true) {
     const auto du = static_cast<std::size_t>(dim);
     const auto ncu = ci.size();
     const std::size_t nvu = g.size() / std::max<std::size_t>(ncu, 1);
     if (d.size() != du * du) {
         d.assign(du * du, T(0.0));
+    }
+    if (with_e && e.size() != du * du) {
         e.assign(du * du, T(0.0));
     }
     for (std::size_t j = 0; j < ncu; ++j) {
@@ -610,8 +645,13 @@ void add_frozen_core_density(int dim, const std::vector<int>& ci, double wk,
             const std::size_t idx =
                 static_cast<std::size_t>(ci[i]) + static_cast<std::size_t>(ci[j]) * du;
             d[idx] += wk * sinv[i + j * ncu];
-            e[idx] += wk * wcc[i + j * ncu];
+            if (with_e) {
+                e[idx] += wk * wcc[i + j * ncu];
+            }
         }
+    }
+    if (!with_e) {
+        return;
     }
     std::vector<T> cw(du * nvu);
     for (std::size_t m = 0; m < nvu; ++m) {
@@ -881,43 +921,33 @@ bool LapackEigenSolver::uses_device_eigen(int dim) const noexcept {
     return false;
 }
 
-EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, int nspin,
-                                          double n_electrons, double temp_k) const {
-    if (!is_prepared_) {
-        throw std::runtime_error("LapackEigenSolver::solve called before prepare().");
-    }
-    if (nspin != 1 && nspin != 2 && nspin != 4 && nspin != 8) {
-        throw std::invalid_argument("LapackEigenSolver supports nspin in {1, 2, 4, 8}.");
-    }
+/// Eigenpairs of one (spin, k) block (vectors and frozen-core terms only when requested).
+struct LapackEigenSolver::SolvedState {
+    bool is_real = true;
+    std::vector<double> evals;
+    std::vector<double> c_real;
+    std::vector<std::complex<double>> c_cplx;
+    // Frozen core: g = c^H H_{:,c} S_cc^{-1}, wcc = S_cc^{-1} H_cc S_cc^{-1}, core band energy.
+    std::vector<double> g_real;
+    std::vector<double> wcc_real;
+    std::vector<std::complex<double>> g_cplx;
+    std::vector<std::complex<double>> wcc_cplx;
+    std::vector<std::complex<double>> sinv_spinor;
+    double tr_core = 0.0;
+};
+
+std::vector<LapackEigenSolver::SolvedState>
+LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, bool vectors) const {
     const bool is_nc = (nspin == 4 || nspin == 8);
-    const int n_ch = is_nc ? 6 : nspin;
     const int n_blk = is_nc ? 1 : nspin;
     const std::size_t nnz_u = static_cast<std::size_t>(pattern_.nnz);
-    if (h_sparse.size() != static_cast<std::size_t>(n_ch) * nnz_u) {
-        throw std::invalid_argument("h_sparse size must equal n_ch * pattern.nnz.");
-    }
-
     const int n = basis_.n_orb;
     const int dim = is_nc ? (2 * n) : n;
     const core::ScopedBlasThreads blas_threads(lapack_threads_for(dim));
     const std::size_t nu = static_cast<std::size_t>(n);
     const std::size_t dimu = static_cast<std::size_t>(dim);
     const std::size_t nk = prepared_.size();
-    const double max_ne = static_cast<double>(2 * n);
-    if (n_electrons < 0.0 || n_electrons > max_ne + 1.0e-8) {
-        throw std::invalid_argument(
-            "Requested electron count outside orbital capacity [0, 2*n_orb].");
-    }
-    // Frozen core (A7): n_cd frozen states per block are fully occupied outside the eigenproblem;
-    // the remaining n_st valence states take the other electrons.
     const bool frozen = !core_idx_.empty();
-    const int n_cd = frozen ? (is_nc ? 2 : 1) * static_cast<int>(core_idx_.size()) : 0;
-    const int n_st = dim - n_cd;
-    const auto n_stu = static_cast<std::size_t>(n_st);
-    const double n_val_electrons = n_electrons - 2.0 * static_cast<double>(core_idx_.size());
-    if (n_val_electrons < -1.0e-8) {
-        throw std::invalid_argument("Electron count is smaller than the frozen core occupation.");
-    }
     std::vector<int> vi_nc;
     std::vector<int> ci_nc;
     if (frozen && is_nc) {
@@ -930,25 +960,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
             }
         }
     }
-
-    struct SolvedState {
-        bool is_real = true;
-        std::vector<double> evals;
-        std::vector<double> c_real;
-        std::vector<std::complex<double>> c_cplx;
-        // Frozen core: g = c^H H_{:,c} S_cc^{-1}, wcc = S_cc^{-1} H_cc S_cc^{-1}, core band energy.
-        std::vector<double> g_real;
-        std::vector<double> wcc_real;
-        std::vector<std::complex<double>> g_cplx;
-        std::vector<std::complex<double>> wcc_cplx;
-        std::vector<std::complex<double>> sinv_spinor;
-        double tr_core = 0.0;
-    };
     std::vector<SolvedState> states(static_cast<std::size_t>(n_blk) * nk);
-
-    double e_min = std::numeric_limits<double>::max();
-    double e_max = std::numeric_limits<double>::lowest();
-
     const double one = 1.0;
     const double z_one[2]{1.0, 0.0};
     const double z_zero[2]{0.0, 0.0};
@@ -1048,7 +1060,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                 const auto chol2 = spinor_block(n_v, n_v, chol1.data());
                 frozen_core_solve(dim, std::move(h_2n), vi_nc, ci_nc, st.sinv_spinor.data(),
                                   z2.data(), chol2.data(), st.evals, st.c_cplx, st.g_cplx,
-                                  st.wcc_cplx, st.tr_core, device_eig);
+                                  st.wcc_cplx, st.tr_core, device_eig, vectors);
                 return;
             }
 
@@ -1130,7 +1142,10 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     }
                 }
             }
-            dense_eig(dim, h_2n.data(), st.evals, device_eig);
+            dense_eig(dim, h_2n.data(), st.evals, device_eig, vectors);
+            if (!vectors) {
+                return;
+            }
 
             if (pk.use_cholesky) {
                 ztrsm_("L", "L", "C", "N", &n, &dim, z_one,
@@ -1173,7 +1188,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
                                       pk.fc_sinv_real.data(), pk.fc_z_real.data(),
                                       pk.chol_real.data(), st.evals, st.c_real, st.g_real,
-                                      st.wcc_real, st.tr_core, device_eig);
+                                      st.wcc_real, st.tr_core, device_eig, vectors);
                 } else {
                     std::vector<std::complex<double>> h_mat;
                     assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
@@ -1181,7 +1196,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     frozen_core_solve(n, std::move(h_mat), val_idx_, core_idx_,
                                       pk.fc_sinv_cplx.data(), pk.fc_z_cplx.data(),
                                       pk.chol_cplx.data(), st.evals, st.c_cplx, st.g_cplx,
-                                      st.wcc_cplx, st.tr_core, device_eig);
+                                      st.wcc_cplx, st.tr_core, device_eig, vectors);
                 }
                 return;
             }
@@ -1225,7 +1240,10 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                         h_mat[j + i * n] = avg;
                     }
                 }
-                dense_eig(n, h_mat.data(), st.evals, device_eig);
+                dense_eig(n, h_mat.data(), st.evals, device_eig, vectors);
+                if (!vectors) {
+                    return;
+                }
                 if (pk.use_cholesky) {
                     dtrsm_("L", "L", "T", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
                            &n);
@@ -1287,7 +1305,10 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                         }
                     }
                 }
-                dense_eig(n, h_mat.data(), st.evals, device_eig);
+                dense_eig(n, h_mat.data(), st.evals, device_eig, vectors);
+                if (!vectors) {
+                    return;
+                }
                 if (pk.use_cholesky) {
                     ztrsm_("L", "L", "C", "N", &n, &n, z_one,
                            reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
@@ -1308,11 +1329,90 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
             }
         });
     }
+    (void)z_zero;
+    return states;
+}
+
+std::vector<double> LapackEigenSolver::eigenvalues(const std::vector<double>& h_sparse,
+                                                   int nspin) const {
+    if (!is_prepared_) {
+        throw std::runtime_error("LapackEigenSolver::eigenvalues called before prepare().");
+    }
+    if (nspin != 1 && nspin != 2 && nspin != 4 && nspin != 8) {
+        throw std::invalid_argument("LapackEigenSolver supports nspin in {1, 2, 4, 8}.");
+    }
+    const bool is_nc = (nspin == 4 || nspin == 8);
+    const auto n_ch = static_cast<std::size_t>(is_nc ? 6 : nspin);
+    if (h_sparse.size() != n_ch * static_cast<std::size_t>(pattern_.nnz)) {
+        throw std::invalid_argument("h_sparse size must equal n_ch * pattern.nnz.");
+    }
+    const std::vector<SolvedState> states = diagonalize(h_sparse, nspin, false);
+    std::vector<double> out;
+    for (const auto& st : states) {
+        out.insert(out.end(), st.evals.begin(), st.evals.end());
+    }
+    return out;
+}
+
+EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, int nspin,
+                                          double n_electrons, double temp_k) const {
+    if (!is_prepared_) {
+        throw std::runtime_error("LapackEigenSolver::solve called before prepare().");
+    }
+    if (nspin != 1 && nspin != 2 && nspin != 4 && nspin != 8) {
+        throw std::invalid_argument("LapackEigenSolver supports nspin in {1, 2, 4, 8}.");
+    }
+    const bool is_nc = (nspin == 4 || nspin == 8);
+    const int n_ch = is_nc ? 6 : nspin;
+    const int n_blk = is_nc ? 1 : nspin;
+    const std::size_t nnz_u = static_cast<std::size_t>(pattern_.nnz);
+    if (h_sparse.size() != static_cast<std::size_t>(n_ch) * nnz_u) {
+        throw std::invalid_argument("h_sparse size must equal n_ch * pattern.nnz.");
+    }
+
+    const int n = basis_.n_orb;
+    const int dim = is_nc ? (2 * n) : n;
+    const core::ScopedBlasThreads blas_threads(lapack_threads_for(dim));
+    const std::size_t nu = static_cast<std::size_t>(n);
+    const std::size_t dimu = static_cast<std::size_t>(dim);
+    const std::size_t nk = prepared_.size();
+    const double max_ne = static_cast<double>(2 * n);
+    if (n_electrons < 0.0 || n_electrons > max_ne + 1.0e-8) {
+        throw std::invalid_argument(
+            "Requested electron count outside orbital capacity [0, 2*n_orb].");
+    }
+    // Frozen core (A7): n_cd frozen states per block are fully occupied outside the eigenproblem;
+    // the remaining n_st valence states take the other electrons.
+    const bool frozen = !core_idx_.empty();
+    const int n_cd = frozen ? (is_nc ? 2 : 1) * static_cast<int>(core_idx_.size()) : 0;
+    const int n_st = dim - n_cd;
+    const auto n_stu = static_cast<std::size_t>(n_st);
+    const double n_val_electrons = n_electrons - 2.0 * static_cast<double>(core_idx_.size());
+    if (n_val_electrons < -1.0e-8) {
+        throw std::invalid_argument("Electron count is smaller than the frozen core occupation.");
+    }
+    std::vector<int> vi_nc;
+    std::vector<int> ci_nc;
+    if (frozen && is_nc) {
+        for (int half = 0; half < 2; ++half) {
+            for (const int v : val_idx_) {
+                vi_nc.push_back(v + half * n);
+            }
+            for (const int c : core_idx_) {
+                ci_nc.push_back(c + half * n);
+            }
+        }
+    }
+
+    // (spin, k) eigen-decompositions with eigenvectors; occupations and D, E follow.
+    const std::vector<SolvedState> states = diagonalize(h_sparse, nspin, true);
+
+    double e_min = std::numeric_limits<double>::max();
+    double e_max = std::numeric_limits<double>::lowest();
     for (const auto& st : states) {
         e_min = std::min(e_min, st.evals.front());
         e_max = std::max(e_max, st.evals.back());
     }
-    (void)z_zero;
 
     const double g_spin = (nspin == 1) ? 2.0 : 1.0;
     std::vector<std::vector<double>> occ(static_cast<std::size_t>(n_blk) * nk,
@@ -1431,7 +1531,11 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
     res.fermi_energy_ha = mu_fermi;
     res.entropy_ha = entropy_ha;
     res.dm_sparse.assign(static_cast<std::size_t>(n_ch) * nnz_u, 0.0);
-    res.edm_sparse.assign(static_cast<std::size_t>(n_ch) * nnz_u, 0.0);
+    // E (forces and stress only) is skipped when not wanted (review S-6).
+    const bool with_e = compute_edm_;
+    if (with_e) {
+        res.edm_sparse.assign(static_cast<std::size_t>(n_ch) * nnz_u, 0.0);
+    }
     res.eigenvalues.reserve(static_cast<std::size_t>(n_blk) * nk * n_stu);
 
     if (is_nc) {
@@ -1452,10 +1556,11 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
             // uu/dd/ud are its (up,up), (dn,dn), (up,dn) blocks.
             std::vector<std::complex<double>> g_d;
             std::vector<std::complex<double>> g_e;
-            weighted_density_cplx(dim, n_st, st.c_cplx.data(), occ[ik], st.evals, wk, g_d, g_e);
+            weighted_density_cplx(dim, n_st, st.c_cplx.data(), occ[ik], st.evals, wk, g_d, g_e,
+                                  with_e);
             if (frozen) {
                 add_frozen_core_density(dim, ci_nc, wk, occ[ik], st.sinv_spinor.data(),
-                                        st.wcc_cplx.data(), st.c_cplx, st.g_cplx, g_d, g_e);
+                                        st.wcc_cplx.data(), st.c_cplx, st.g_cplx, g_d, g_e, with_e);
                 res.band_energy_ha += wk * st.tr_core;
                 res.total_electrons += wk * static_cast<double>(n_cd);
             }
@@ -1489,6 +1594,9 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     res.dm_sparse[3 * nnz_u + eu] += dud_r.imag();
                     res.dm_sparse[4 * nnz_u + eu] += duu_r.imag();
                     res.dm_sparse[5 * nnz_u + eu] += ddd_r.imag();
+                    if (!with_e) {
+                        continue;
+                    }
 
                     const auto euu_r = fold(ph * g_e[i_uu], ph * g_e[i_dd]);
                     const auto edd_r = fold(ph * g_e[i_dd], ph * g_e[i_uu]);
@@ -1527,10 +1635,11 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                     std::vector<double> d_k;
                     std::vector<double> e_k;
                     weighted_density_real(n, n_st, st.c_real.data(), occ[blk], st.evals, wk, d_k,
-                                          e_k);
+                                          e_k, with_e);
                     if (frozen) {
                         add_frozen_core_density(n, core_idx_, wk, occ[blk], pk.fc_sinv_real.data(),
-                                                st.wcc_real.data(), st.c_real, st.g_real, d_k, e_k);
+                                                st.wcc_real.data(), st.c_real, st.g_real, d_k, e_k,
+                                                with_e);
                     }
                     const auto ph_k = bloch_phases(pk.k_frac, shifts_);
                     for (int mu = 0; mu < n; ++mu) {
@@ -1542,17 +1651,20 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                             const double cph =
                                 ph_k[static_cast<std::size_t>(edge_shift_[eu])].real();
                             res.dm_sparse[spin_off + eu] += cph * d_k[muu + nu_i * nu];
-                            res.edm_sparse[spin_off + eu] += cph * e_k[muu + nu_i * nu];
+                            if (with_e) {
+                                res.edm_sparse[spin_off + eu] += cph * e_k[muu + nu_i * nu];
+                            }
                         }
                     }
                 } else {
                     std::vector<std::complex<double>> d_k;
                     std::vector<std::complex<double>> e_k;
                     weighted_density_cplx(n, n_st, st.c_cplx.data(), occ[blk], st.evals, wk, d_k,
-                                          e_k);
+                                          e_k, with_e);
                     if (frozen) {
                         add_frozen_core_density(n, core_idx_, wk, occ[blk], pk.fc_sinv_cplx.data(),
-                                                st.wcc_cplx.data(), st.c_cplx, st.g_cplx, d_k, e_k);
+                                                st.wcc_cplx.data(), st.c_cplx, st.g_cplx, d_k, e_k,
+                                                with_e);
                     }
                     const auto ph_k = bloch_phases(pk.k_frac, shifts_);
                     for (int mu = 0; mu < n; ++mu) {
@@ -1564,7 +1676,9 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
                             const std::complex<double> ph =
                                 std::conj(ph_k[static_cast<std::size_t>(edge_shift_[eu])]);
                             res.dm_sparse[spin_off + eu] += (ph * d_k[muu + nu_i * nu]).real();
-                            res.edm_sparse[spin_off + eu] += (ph * e_k[muu + nu_i * nu]).real();
+                            if (with_e) {
+                                res.edm_sparse[spin_off + eu] += (ph * e_k[muu + nu_i * nu]).real();
+                            }
                         }
                     }
                 }

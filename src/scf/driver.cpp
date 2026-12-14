@@ -287,10 +287,12 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     t0 = Clock::now();
     integrals::TwoCenterEngine tc_engine(species);
+    // Two-centre derivatives only feed the forces and stress (review S-6).
+    const bool tc_derivs = options.compute_forces_stress;
     const integrals::TwoCenterDerivativeResult tc_der =
-        sym_engine
-            ? sym_engine->evaluate_irreducible_two_center(tc_engine, structure, basis, pattern)
-            : tc_engine.evaluate_with_derivatives(structure, basis, pattern);
+        sym_engine ? sym_engine->evaluate_irreducible_two_center(
+                         tc_engine, structure, basis, pattern, nullptr, nullptr, tc_derivs)
+                   : tc_engine.evaluate_matrices(structure, basis, pattern, tc_derivs);
     prof.neighbor_two_center_s += elapsed_s(t0);
 
     t0 = Clock::now();
@@ -442,6 +444,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     t0 = Clock::now();
     LapackEigenSolver eigensolver;
     eigensolver.set_backend(eff_cfg.eigen_backend);
+    eigensolver.set_compute_edm(options.compute_forces_stress || options.keep_edm);
     prof.eigen_on_device = eigensolver.uses_device_eigen(
         (eff_cfg.nspin == 4 || eff_cfg.nspin == 8) ? 2 * basis.n_orb : basis.n_orb);
     if (eff_cfg.eigen_backend == core::EigenBackend::Device && !prof.eigen_on_device) {
@@ -722,7 +725,9 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         if (sym_engine) {
             tk = Clock::now();
             res.dm_sparse = sym_engine->project_matrix(res.dm_sparse, nspin);
-            res.edm_sparse = sym_engine->project_matrix(res.edm_sparse, nspin);
+            if (!res.edm_sparse.empty()) {
+                res.edm_sparse = sym_engine->project_matrix(res.edm_sparse, nspin);
+            }
             symmetrize_populations(res);
             if (record_timings) {
                 prof.scf_symmetry_proj_s += elapsed_s(tk);

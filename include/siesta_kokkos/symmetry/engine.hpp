@@ -219,13 +219,16 @@ public:
      * - \c *out_irred_blocks <= *out_total_blocks.
      * - Output matches direct \c tc_engine.evaluate_with_derivatives() identically up to rounding.
      *
+     * Without \p with_derivatives only \c overlap and \c kinetic are filled (S-6).
+     *
      * @par SIESTA/AE Mapping
      * Equivalent to \c evaluate_irreducible_two_center in \c jax_siesta.symmetry.engine.
      */
     [[nodiscard]] integrals::TwoCenterDerivativeResult evaluate_irreducible_two_center(
         const integrals::TwoCenterEngine& tc_engine, const core::Structure& structure,
         const core::BasisData& basis, const core::SparsePattern& pattern,
-        std::size_t* out_irred_blocks = nullptr, std::size_t* out_total_blocks = nullptr) const;
+        std::size_t* out_irred_blocks = nullptr, std::size_t* out_total_blocks = nullptr,
+        bool with_derivatives = true) const;
 
 private:
     SpaceGroupData sg_;

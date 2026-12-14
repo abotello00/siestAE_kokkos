@@ -566,6 +566,17 @@ TEST_CASE("Irreducible two-center and end-to-end IBZ SCF match full BZ/full grid
             }
             REQUIRE(max_ds < 1.0e-11);
             REQUIRE(max_dt < 1.0e-11);
+
+            // S-6: the values-only passes give the same S and T, without derivative arrays.
+            const auto ir_vals =
+                eng.evaluate_irreducible_two_center(tc, st, basis, pat, nullptr, nullptr, false);
+            const auto ref_vals = tc.evaluate_matrices(st, basis, pat, false);
+            REQUIRE(ir_vals.d_overlap.empty());
+            REQUIRE(ref_vals.d_kinetic.empty());
+            REQUIRE(ir_vals.overlap == tc_ir.overlap);
+            REQUIRE(ir_vals.kinetic == tc_ir.kinetic);
+            REQUIRE(ref_vals.overlap == tc_ref.overlap);
+            REQUIRE(ref_vals.kinetic == tc_ref.kinetic);
         }
     }
 

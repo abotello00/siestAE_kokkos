@@ -550,3 +550,23 @@ def test_time_split_driver_bands_engine_elapsed() -> None:
     text = format_report(calc, res)
     assert "Time (s): SCF driver" in text and ", bands " in text and "elapsed" in text
     assert "Wall time" not in text
+
+
+@needs_engine
+@pytest.mark.parametrize("spin", ["none", "collinear"])
+def test_band_chunks_do_not_change_bands(spin: str) -> None:
+    """Band eigenvalues are the same for every k-point chunk size, in path order (S-5)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation.with_settings(spin=spin)
+    path = sk.BandPath.from_labels("fcc", "L-G-X-W-K-G", n_points=23)
+    k, _, _ = path.kpoints(calc.structure)
+    case = calc.to_case(k)
+    out = {}
+    for chunk in (0, 1, 7):
+        case["config"]["band_chunk_kpoints"] = chunk
+        raw = run_case(case, threads=2)
+        assert raw["outcome"] == "converged"
+        out[chunk] = np.asarray(raw["bands"]["eigenvalues_ha"])
+        assert raw["bands"]["chunk_kpoints"] == (chunk or len(k))
+    assert out[0].shape[:2] == ((2 if spin == "collinear" else 1), len(k))
+    assert np.array_equal(out[1], out[0]) and np.array_equal(out[7], out[0])
+    assert np.all(np.diff(out[0], axis=-1) >= 0.0)  # ascending within each k-point

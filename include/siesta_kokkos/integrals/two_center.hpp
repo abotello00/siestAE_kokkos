@@ -56,7 +56,8 @@ namespace siesta_kokkos::integrals {
  * Returned by \c TwoCenterEngine::evaluate_with_derivatives().
  *
  * @par Invariants
- * - \c d_overlap and \c d_kinetic have length \c pattern.nnz.
+ * - \c d_overlap and \c d_kinetic have length \c pattern.nnz, or are empty when derivatives were
+ *   not requested (\c TwoCenterEngine::evaluate_matrices).
  *
  * @par SIESTA/AE Mapping
  * Provides Pulay derivative inputs for \c observables/forces_stress.
@@ -153,6 +154,14 @@ public:
     [[nodiscard]] TwoCenterDerivativeResult
     evaluate_with_derivatives(const core::Structure& structure, const core::BasisData& basis,
                               const core::SparsePattern& pattern) const;
+
+    /// \c evaluate_with_derivatives(), or with \p with_derivatives false the values alone: no
+    /// solid-harmonic gradients or spline slopes, and \c d_overlap / \c d_kinetic left empty
+    /// (energy-only runs; review S-6).
+    [[nodiscard]] TwoCenterDerivativeResult evaluate_matrices(const core::Structure& structure,
+                                                              const core::BasisData& basis,
+                                                              const core::SparsePattern& pattern,
+                                                              bool with_derivatives) const;
 
 private:
     struct Impl;

@@ -189,6 +189,10 @@ struct SCFRunOptions {
     int n_ang_override = 0;
     /// Evaluate analytical variational forces and virial stress post-SCF.
     bool compute_forces_stress = true;
+    /// Build the energy-density matrix (\c SCFRunResult::edm_out) also when
+    /// \c compute_forces_stress is false, for callers that evaluate forces later from the result.
+    /// Energy-only runs (the command-line engine) turn it off: no E per iteration (review S-6).
+    bool keep_edm = true;
     /// Memory budget in bytes for caching grid orbital batches before chunked streaming; `0`
     /// selects \c grid::default_grid_cache_bytes() (a quarter of the usable memory, D-030).
     std::size_t grid_max_cache_bytes = 0;
