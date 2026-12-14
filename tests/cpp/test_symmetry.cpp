@@ -732,6 +732,7 @@ TEST_CASE("Irreducible two-center and end-to-end IBZ SCF match full BZ/full grid
         const auto res1 = driver.run(h2o_rot, cfg, opts);
         REQUIRE(res0.state.outcome == core::SCFOutcome::Converged);
         REQUIRE(res1.state.outcome == core::SCFOutcome::Converged);
+        REQUIRE(res0.observables.forces_stress_computed); // S-2
         REQUIRE(res1.observables.final_post_scf_free_e ==
                 Catch::Approx(res0.observables.final_post_scf_free_e).margin(5.0e-6));
 

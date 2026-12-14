@@ -455,9 +455,11 @@ VariationalObservableEvaluator::evaluate_post_scf(const core::Structure& structu
                                                   config, dm_sparse_, edm_sparse_, dispersion_);
         obs.forces = fs.forces;
         obs.stress = fs.stress;
+        obs.forces_stress_computed = true;
     } else {
         obs.forces.assign(static_cast<std::size_t>(structure.n_atoms()), {0.0, 0.0, 0.0});
         obs.stress = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        obs.forces_stress_computed = false;
     }
 
     obs.validate(structure.n_atoms());

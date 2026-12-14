@@ -78,6 +78,7 @@ std::string to_observables_json_string(const core::Observables& obs, int expecte
          }},
         {"forces", obs.forces},
         {"stress", obs.stress},
+        {"forces_stress_computed", obs.forces_stress_computed},
         {"mulliken_charges", obs.mulliken_charges},
         {"magnetic_moments", obs.magnetic_moments},
     };

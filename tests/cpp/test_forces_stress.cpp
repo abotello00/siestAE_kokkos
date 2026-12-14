@@ -308,6 +308,7 @@ TEST_CASE("Fixed-(D, E) forces and virial stress match 4th-order FD", "[observab
         const scf::SCFDriver driver;
         const scf::SCFRunResult scf_res = driver.run(st0, cfg, opts);
         REQUIRE(scf_res.state.outcome == core::SCFOutcome::Converged);
+        REQUIRE_FALSE(scf_res.observables.forces_stress_computed); // S-2: zeros are placeholders
 
         const observables::ForceStressResult fs =
             observables::compute_variational_forces_and_stress(st0, scf_res.species, scf_res.basis,

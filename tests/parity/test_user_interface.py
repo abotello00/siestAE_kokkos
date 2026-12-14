@@ -416,3 +416,37 @@ def test_band_input_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str
     calc = sk.read_fdf(mol)
     with pytest.raises(ValueError, match="periodic"):
         calc.calculation.run(bands=calc.band_path)
+
+
+@needs_engine
+def test_skipped_forces_are_not_zero_forces(tmp_path: Path) -> None:
+    """Forces off: ``None``/``null``, no ``.FA``, a warning for an old one; zeros by symmetry stay results (S-2)."""
+    from siesta_kokkos.report import format_report, write_files
+
+    calc = sk.read_fdf_text(SI_FDF).calculation  # Si diamond: forces vanish by symmetry
+    on = calc.run(threads=2)
+    assert on.forces_computed and on.forces_ev_ang is not None and on.pressure_gpa is not None
+    assert np.abs(on.forces_ev_ang).max() < 1e-6
+    assert (tmp_path / "si.FA") in write_files(calc, on, tmp_path)
+
+    off_calc = calc.with_settings(forces=False)
+    off = off_calc.run(threads=2)
+    assert off.raw["forces_stress_computed"] is False and not off.forces_computed
+    assert off.forces_ev_ang is None and off.stress_gpa is None and off.pressure_gpa is None
+    assert off.energy_ev == pytest.approx(on.energy_ev, abs=1e-9)
+    assert "Forces" not in format_report(off_calc, off) and "no forces" in repr(off)
+    skipped = sk.Results({**on.raw, "forces_stress_computed": False}, calc.structure)  # requested, then skipped
+    assert "Forces and stress: not computed" in format_report(calc, skipped)
+    before = (tmp_path / "si.FA").read_text(encoding="utf-8")
+    with pytest.warns(UserWarning, match="earlier run"):
+        files = write_files(off_calc, off, tmp_path)
+    assert tmp_path / "si.FA" not in files
+    assert (tmp_path / "si.FA").read_text(encoding="utf-8") == before
+    summary = json.loads((tmp_path / "si.json").read_text(encoding="utf-8"))
+    assert summary["forces_computed"] is False and summary["forces"] is None and summary["pressure"] is None
+
+    # Engine output from before the flag reads as computed (the previous behaviour).
+    legacy = {k: v for k, v in on.raw.items() if k != "forces_stress_computed"}
+    old = sk.Results(legacy, calc.structure)
+    assert old.forces_computed and old.forces_ev_ang is not None
+    assert np.allclose(old.forces_ev_ang, on.forces_ev_ang)

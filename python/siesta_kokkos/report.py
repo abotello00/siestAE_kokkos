@@ -17,6 +17,7 @@ SIESTA/AE Mapping:
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -143,7 +144,7 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
             w(f"  {'HOMO / LUMO':14s} {vbm:12.4f} {cbm:10.4f}   gap {cbm - vbm:.4f} eV")
         else:
             w(f"  {'HOMO / LUMO':14s} {vbm:12.4f} {cbm:10.4f}   (no level on one side of the Fermi energy)")
-    if s.forces:
+    if res.forces_ev_ang is not None and res.stress_gpa is not None:
         w("")
         w("Forces (eV/Ang):")
         for i, f in enumerate(res.forces_ev_ang):
@@ -157,6 +158,9 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
             for row in res.stress_gpa:
                 w(f"    {row[0]:12.5f} {row[1]:12.5f} {row[2]:12.5f}")
             w(f"Pressure (GPa): {res.pressure_gpa:.5f}")
+    elif s.forces:
+        w("")
+        w(f"Forces and stress: not computed ({res.outcome})")
     w("")
     w("Mulliken populations (electrons)" + (" and moments (mu_B):" if s.nspin > 1 else ":"))
     for i, q in enumerate(res.mulliken_charges):
@@ -192,6 +196,7 @@ def write_files(calc: Calculation, res: Results, directory: str | Path = ".") ->
 
     Invariants:
         - ``.FA`` in eV/Ang, ``.EIG`` and ``.bands`` energies in eV, ``.XV`` in Bohr.
+        - ``.FA`` only when the engine computed forces (``Results.forces_computed``).
 
     SIESTA/AE Mapping:
         SIESTA ``write_fa``, ``write_eig``, ``write_xv``, ``write_bands``.
@@ -206,10 +211,15 @@ def write_files(calc: Calculation, res: Results, directory: str | Path = ".") ->
     written.append(p)
 
     p = d / f"{lab}.FA"
-    lines = [f"{calc.structure.n_atoms:6d}"]
-    lines += [f"{i + 1:6d} {f[0]:14.8f} {f[1]:14.8f} {f[2]:14.8f}" for i, f in enumerate(res.forces_ev_ang)]
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    written.append(p)
+    if res.forces_ev_ang is not None:
+        lines = [f"{calc.structure.n_atoms:6d}"]
+        lines += [f"{i + 1:6d} {f[0]:14.8f} {f[1]:14.8f} {f[2]:14.8f}" for i, f in enumerate(res.forces_ev_ang)]
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        written.append(p)
+    elif p.exists():
+        # S-2: no forces this run; an older .FA must not pass for this geometry's forces.
+        warnings.warn(f"{p} is from an earlier run: this run computed no forces and did not write it",
+                      stacklevel=2)
 
     e = res.eigenvalues_ev
     if e.size:

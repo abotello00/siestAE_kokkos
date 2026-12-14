@@ -967,6 +967,7 @@ int run_scf_gaussian(const std::string& json_path, const CLIScfFlags& flags) {
          }},
         {"forces", res.observables.forces},
         {"stress", res.observables.stress},
+        {"forces_stress_computed", res.observables.forces_stress_computed},
         {"mulliken_charges", res.observables.mulliken_charges},
     };
     if (flags.profile_scf || flags.audit_transfers) {

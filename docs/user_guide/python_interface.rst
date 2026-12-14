@@ -52,7 +52,8 @@ Results
    * - ``energy_ev``, ``free_energy_ev``, ``energies_ev``
      - Kohn-Sham energy, free energy (with ``-TS``), and the energy terms
    * - ``forces_ev_ang``, ``stress_gpa``, ``pressure_gpa``
-     - Forces ``(n_atoms, 3)``, stress tensor, :math:`P = -\mathrm{tr}\,\sigma / 3`
+     - Forces ``(n_atoms, 3)``, stress tensor, :math:`P = -\mathrm{tr}\,\sigma / 3`; ``None`` when not
+       computed (``forces=False`` or a numerical breakdown), see ``forces_computed``
    * - ``fermi_level_ev``, ``eigenvalues_ev``, ``kpoints``, ``kweights``
      - Eigenvalues ``(spin, k, band)`` on the irreducible k-points, core levels included
    * - ``band_gap()``, ``band_edges()``, ``is_insulator()``, ``dos(energies, sigma)``

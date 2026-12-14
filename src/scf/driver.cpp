@@ -863,8 +863,10 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     result.observables.dm_out_recomputed = true;
     result.observables.harris_energy = result.state.harris_energy;
     result.observables.energy_components = post_scf.energy;
+    // Placeholders: forces_stress_computed stays false unless the evaluation below runs (S-2).
     result.observables.forces.assign(static_cast<std::size_t>(structure.n_atoms()),
                                      {0.0, 0.0, 0.0});
+    result.observables.forces_stress_computed = false;
     result.observables.mulliken_charges = sol.mulliken_charges;
     result.observables.magnetic_moments = sol.magnetic_moments;
     result.observables.outcome = ctrl.outcome;
@@ -878,6 +880,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
             dispersion_model, &fs_reuse);
         result.observables.forces = sym_engine ? sym_engine->project_forces(fs.forces) : fs.forces;
         result.observables.stress = sym_engine ? sym_engine->project_stress(fs.stress) : fs.stress;
+        result.observables.forces_stress_computed = true;
         prof.forces_stress_s += elapsed_s(t0);
         prof.forces_two_center_s += fs.stage_s[0];
         prof.forces_density_xc_s += fs.stage_s[1];

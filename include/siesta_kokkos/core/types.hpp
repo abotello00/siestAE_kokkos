@@ -625,6 +625,9 @@ struct Observables {
     std::vector<std::array<double, 3>> forces;
     /// Stress tensor \f$\sigma_{\alpha\beta}\f$ in Hartree/Bohr^3 (column-major 3x3).
     std::array<double, 9> stress = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    /// True only after \c forces and \c stress were evaluated; otherwise both hold zeros that are
+    /// not results (forces disabled, or skipped after a breakdown; review S-2).
+    bool forces_stress_computed = false;
     /// Per-atom Mulliken electron populations.
     std::vector<double> mulliken_charges;
     /// Per-atom magnetic moments \f$(m_x, m_y, m_z)\f$ in \f$\mu_B\f$.

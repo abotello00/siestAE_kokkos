@@ -60,7 +60,8 @@ All named after ``SystemLabel``:
    * - ``<label>.json``
      - Summary in eV/Angstrom/GPa and the complete engine output (``raw``, atomic units)
    * - ``<label>.FA``
-     - Forces in eV/Angstrom (SIESTA format)
+     - Forces in eV/Angstrom (SIESTA format); not written when forces were not computed (``SK.Forces F``, or a
+       numerical breakdown), and a ``.FA`` left from an earlier run then gives a warning
    * - ``<label>.EIG``
      - Fermi level and eigenvalues in eV for every k-point, core levels included (SIESTA format)
    * - ``<label>.XV``

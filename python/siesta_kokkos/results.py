@@ -206,6 +206,9 @@ class Results:
 
     Invariants:
         - ``pressure_gpa == -trace(stress_gpa) / 3``.
+        - ``forces_ev_ang``, ``stress_gpa`` and ``pressure_gpa`` are ``None`` when the engine did not evaluate
+          them (``Settings(forces=False)``, or skipped after a numerical breakdown); ``forces_computed`` says
+          which.
 
     SIESTA/AE Mapping:
         Final block of SIESTA's standard output (``siesta: Final energy``, forces, stress, Mulliken).
@@ -227,9 +230,15 @@ class Results:
         self.energy_ev: float = float(ec["e_total"]) * HARTREE_EV
         self.free_energy_ev: float = float(raw["final_post_scf_free_e"]) * HARTREE_EV
         self.harris_energy_ev: float = float(raw["harris_energy"]) * HARTREE_EV
-        self.forces_ev_ang: FloatArray = _nested(raw["forces"]).reshape(-1, 3) * HA_PER_BOHR_EV_PER_ANG
-        self.stress_gpa: FloatArray = _nested(raw["stress"]).reshape(3, 3).T * HA_PER_BOHR3_GPA
-        self.pressure_gpa: float = -float(np.trace(self.stress_gpa)) / 3.0
+        # S-2: engine output without the flag (older JSON) predates it and is taken as computed.
+        self.forces_computed: bool = bool(raw.get("forces_stress_computed", True))
+        self.forces_ev_ang: FloatArray | None = None
+        self.stress_gpa: FloatArray | None = None
+        self.pressure_gpa: float | None = None
+        if self.forces_computed:
+            self.forces_ev_ang = _nested(raw["forces"]).reshape(-1, 3) * HA_PER_BOHR_EV_PER_ANG
+            self.stress_gpa = _nested(raw["stress"]).reshape(3, 3).T * HA_PER_BOHR3_GPA
+            self.pressure_gpa = -float(np.trace(self.stress_gpa)) / 3.0
         self.mulliken_charges: FloatArray = _nested(raw["mulliken_charges"])
         self.magnetic_moments: FloatArray = _nested(raw["magnetic_moments"]).reshape(-1, 3)
         self.total_magnetic_moment: FloatArray = _nested(raw.get("total_magnetic_moment", [0.0, 0.0, 0.0]))
@@ -261,7 +270,7 @@ class Results:
 
     def __repr__(self) -> str:
         return (f"Results({self.outcome}, E={self.energy_ev:.6f} eV, n_iter={self.n_iterations}, "
-                f"P={self.pressure_gpa:.3f} GPa)")
+                + (f"P={self.pressure_gpa:.3f} GPa)" if self.pressure_gpa is not None else "no forces/stress)"))
 
     def band_edges(self) -> tuple[float, float]:
         """Highest occupied and lowest unoccupied eigenvalue over all k-points (eV), from the Fermi level.
@@ -332,8 +341,9 @@ class Results:
             "energy": self.energy_ev,
             "free_energy": self.free_energy_ev,
             "fermi_level": self.fermi_level_ev,
-            "forces": self.forces_ev_ang.tolist(),
-            "stress": self.stress_gpa.tolist(),
+            "forces_computed": self.forces_computed,
+            "forces": None if self.forces_ev_ang is None else self.forces_ev_ang.tolist(),
+            "stress": None if self.stress_gpa is None else self.stress_gpa.tolist(),
             "pressure": self.pressure_gpa,
             "mulliken_charges": self.mulliken_charges.tolist(),
             "magnetic_moments": self.magnetic_moments.tolist(),
