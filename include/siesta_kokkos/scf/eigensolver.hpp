@@ -314,6 +314,13 @@ public:
     /// sparse accumulation fewer; \c edm_sparse is then empty (review S-6).
     void set_compute_edm(bool on) noexcept { compute_edm_ = on; }
 
+    /// Use the Lowdin \f$S(\mathbf{k})^{-1/2}\f$ factor at every k-point instead of Cholesky
+    /// (default false; takes effect at the next \c prepare()). For tests and diagnostics: the
+    /// fallback otherwise runs only when Cholesky fails with \f$\lambda_{\min} > 10^{-12}\f$,
+    /// which no realistic overlap reaches (review S-5). The frozen-core reduction always uses
+    /// Cholesky of its reduced valence overlap.
+    void set_force_lowdin(bool on) noexcept { force_lowdin_ = on; }
+
     /// Smallest problem dimension diagonalised on the GPU under \c EigenBackend::Auto.
     static constexpr int kDeviceEigenMinDim = 1024;
 
@@ -358,6 +365,7 @@ private:
                                                        int nspin, bool vectors) const;
 
     core::EigenBackend backend_ = core::EigenBackend::Auto;
+    bool force_lowdin_ = false;
     bool compute_edm_ = true;
     bool is_prepared_ = false;
     core::Structure structure_;

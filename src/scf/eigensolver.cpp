@@ -812,8 +812,10 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
             int info = 0;
             std::vector<double> nwork(static_cast<std::size_t>(n));
             const double s_norm = dlansy_("1", "L", &n, s_mat.data(), &n, nwork.data());
-            dpotrf_("L", &n, chol.data(), &n, &info);
-            if (info == 0) {
+            if (!force_lowdin_) {
+                dpotrf_("L", &n, chol.data(), &n, &info);
+            }
+            if (info == 0 && !force_lowdin_) {
                 pk.use_cholesky = true;
                 {
                     std::vector<double> cwork(static_cast<std::size_t>(3 * n));
@@ -860,8 +862,10 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
             std::vector<double> nwork(static_cast<std::size_t>(n));
             const double s_norm = zlanhe_(
                 "1", "L", &n, reinterpret_cast<const double*>(s_mat.data()), &n, nwork.data());
-            zpotrf_("L", &n, reinterpret_cast<double*>(chol.data()), &n, &info);
-            if (info == 0) {
+            if (!force_lowdin_) {
+                zpotrf_("L", &n, reinterpret_cast<double*>(chol.data()), &n, &info);
+            }
+            if (info == 0 && !force_lowdin_) {
                 pk.use_cholesky = true;
                 {
                     std::vector<std::complex<double>> cwork(static_cast<std::size_t>(2 * n));

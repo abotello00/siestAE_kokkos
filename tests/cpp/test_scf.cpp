@@ -250,6 +250,81 @@ TEST_CASE("Eigenvalues-only solve equals solve() eigenvalues (S-5)", "[scf][eige
     check(basis, h4, 4, 28.0);
 }
 
+TEST_CASE("Lowdin overlap fallback equals the Cholesky path (S-5)", "[scf][eigensolver][device]") {
+    // The Lowdin S^{-1/2} factor runs only when Cholesky fails, which no realistic overlap
+    // reaches; forced here. Both are exact reductions of H C = S C e: eigenvalues, density and
+    // energy-density matrices and the band energy agree with the Cholesky oracle, for solve() and
+    // the eigenvalues-only path, real and complex k, nspin 1, 2, 4, host and device backends.
+    const Structure si = make_si_crystal();
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    const BasisData basis = gen.build_basis(si, {sp_si});
+    const SparsePattern pat = build_neighbor_pattern(si, basis);
+    TwoCenterEngine tc({sp_si});
+    const auto st_res = tc.evaluate(si, basis, pat, cfg);
+    const auto nnz = static_cast<std::size_t>(pat.nnz);
+
+    KPointGrid kg;
+    kg.k_frac = {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.5}, {0.17, 0.29, 0.41}, {0.25, -0.1, 0.33}};
+    kg.weights.assign(kg.k_frac.size(), 0.25);
+
+    std::vector<double> h1 = st_res.kinetic;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h1[i] += 0.3 * st_res.overlap[i];
+    }
+    std::vector<double> h2 = h1;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h2.push_back(h1[i] + 0.02 * st_res.overlap[i]);
+    }
+    std::vector<double> h4(6 * nnz, 0.0);
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h4[i] = h1[i];
+        h4[nnz + i] = h1[i] + 0.01 * st_res.overlap[i];
+        h4[2 * nnz + i] = 0.05 * st_res.overlap[i];
+    }
+
+    const auto max_abs_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+        REQUIRE(a.size() == b.size());
+        double d = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            d = std::max(d, std::abs(a[i] - b[i]));
+        }
+        return d;
+    };
+
+    LapackEigenSolver chol;
+    chol.set_backend(EigenBackend::Host);
+    chol.prepare(si, basis, pat, st_res.overlap, kg);
+    REQUIRE(chol.n_lowdin_fallbacks() == 0);
+
+    for (const auto backend : {EigenBackend::Host, EigenBackend::Device}) {
+        LapackEigenSolver low;
+        low.set_backend(backend);
+        low.set_force_lowdin(true);
+        low.prepare(si, basis, pat, st_res.overlap, kg);
+        REQUIRE(low.n_lowdin_fallbacks() == static_cast<int>(kg.k_frac.size()));
+        REQUIRE_FALSE(low.prepared_overlaps()[2].use_cholesky);
+        // lambda_min / lambda_max of S(k), against the Cholesky rcond estimate (same order).
+        REQUIRE(low.min_overlap_rcond() > 0.0);
+        REQUIRE(low.min_overlap_rcond() < 1.0);
+
+        for (const auto& [h, nspin] : {std::pair{h1, 1}, std::pair{h2, 2}, std::pair{h4, 4}}) {
+            const auto ref = chol.solve(h, nspin, 28.0, 300.0);
+            const auto sol = low.solve(h, nspin, 28.0, 300.0);
+            REQUIRE(max_abs_diff(sol.eigenvalues, ref.eigenvalues) <= 1.0e-10);
+            REQUIRE(max_abs_diff(low.eigenvalues(h, nspin), ref.eigenvalues) <= 1.0e-10);
+            REQUIRE(max_abs_diff(sol.dm_sparse, ref.dm_sparse) <= 1.0e-9);
+            REQUIRE(max_abs_diff(sol.edm_sparse, ref.edm_sparse) <= 1.0e-9);
+            REQUIRE(sol.band_energy_ha == Catch::Approx(ref.band_energy_ha).margin(1.0e-10));
+            REQUIRE(sol.fermi_energy_ha == Catch::Approx(ref.fermi_energy_ha).margin(1.0e-9));
+            REQUIRE(max_abs_diff(sol.mulliken_charges, ref.mulliken_charges) <= 1.0e-9);
+        }
+    }
+}
+
 TEST_CASE("Energy-only SCF without derivatives or E is unchanged (S-6)", "[scf][driver]") {
     // Without forces the driver skips the two-centre derivatives and, with keep_edm off, the
     // energy-density matrix; the SCF trajectory must not change.
