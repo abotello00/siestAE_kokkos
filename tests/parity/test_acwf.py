@@ -148,7 +148,9 @@ def test_frozen_core_tier3_equations_of_state() -> None:
         assert np.allclose(v, v_ae), key
         assert (e - e_ae).min() >= -1e-6, key
         f_fc, f_ae = fit_birch_murnaghan(v, e), fit_birch_murnaghan(v_ae, e_ae)
-        assert epsilon(f_fc, ref[cfg]) == pytest.approx(r["epsilon"], rel=1e-6), key
-        assert epsilon(f_fc, f_ae) == pytest.approx(r["epsilon_vs_all_electron"], rel=1e-6), key
+        # abs 1e-7: np.polyfit of all-electron energies (~1e5 eV per atom) moves a small epsilon by ~1e-9 between
+        # BLAS/LAPACK builds (Ag frozen core vs all-electron, 1.03e-4: 1.3e-9 on Snellius numpy 2.3.1/OpenBLAS).
+        assert epsilon(f_fc, ref[cfg]) == pytest.approx(r["epsilon"], rel=1e-6, abs=1e-7), key
+        assert epsilon(f_fc, f_ae) == pytest.approx(r["epsilon_vs_all_electron"], rel=1e-6, abs=1e-7), key
         if "frozen_core_electrons" in r["settings"]:
             assert r["epsilon_vs_all_electron"] < 0.1, key
