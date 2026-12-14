@@ -260,7 +260,7 @@ Following `jsiesta`’s strict status rule, **self-consistency tests alone never
   1. `make lint`: `clang-format --dry-run --Werror`, `clang-tidy` on `include/` + `src/`, `ruff` + `mypy` on `python/` + `kg/`.
   2. `make docs`: `doxygen docs/Doxyfile` (warnings-as-errors) + `sphinx-build -E -W -b html docs docs/_build/html` (with `sphinx_immaterial`, `font=False` offline build).
   3. `make kg`: Rebuild and atomically publish `kg/current/docs_kg.db` + refresh Mermaid diagrams in `docs/architecture/`.
-  4. `make test` / `make test-refs`: Run Catch2 CTest suite + pytest external-reference parity suite, exporting JUnit XML to `reports/ctest.junit.xml` and `reports/pytest.junit.xml`. (`make refs-cache` freezes external reference outputs into `refs_cache/` for GPU nodes without PySCF/SIESTA installed.)
+  4. `make test` / `make test-refs`: Run Catch2 CTest suite + pytest external-reference parity suite, exporting JUnit XML to `reports/ctest.junit.xml` and `reports/pytest.junit.xml`. Each run goes through `kg/provenance.py run`, which stamps the report with the source fingerprint (content hash of `include`, `src`, `apps`, `python`, `tests`, `kg`, build files), commit, dirty state, whether the sources changed during the run and whether the test executable was older than the C++ sources (S-9). (`make refs-cache` freezes external reference outputs into `refs_cache/` for GPU nodes without PySCF/SIESTA installed.)
   5. `make kg-results`: Ingest both CTest and pytest JUnit XMLs into `kg/current/docs_kg.db` so every `verified_by` edge reflects real pass/fail/skip/never-run status and recorded numerical residuals.
 
 ### 6.4 Dynamic Knowledge Graph & Resumable Memory (Agents + Humans)
@@ -274,7 +274,8 @@ Directly adopting `jsiesta`’s schema-v2 progressive Knowledge Graph (`kg/build
 - **MCP Server (`python kg/server_mcp.py`):** Read-only SQLite URI access resolving `kg/current/docs_kg.db` per request, exposing:
   - `resume_session_context`: Current phase, `verified` vs. `self_consistent_only` vs. `failing` vs. `skipped` vs. `never_run` module breakdown, undocumented public entities, active blockers, recent decisions, and next step.
   - `trace_physics_lineage`: Walks `TheoryNode` $\leftrightarrow$ `CodeEntity` $\leftrightarrow$ `LegacyReferenceNode` $\leftrightarrow$ `ValidationNode` (with recorded numerical residuals).
-  - `check_staleness`: Separately reports source-hash staleness (`up_to_date`) and test-result staleness (`results_stale`, per `jsiesta` D-019).
+  - `check_staleness`: Separately reports source-hash staleness (`up_to_date`) and test-result staleness (`results_stale`, per `jsiesta` D-019). Results are stale when a report has no fingerprint, when its fingerprint differs from the live sources, or when it differs from the fingerprint the KG was built from (S-9).
+  - Freshness at entry (S-9): the MCP `initialize` instructions and every `resume_session_context`, `trace_physics_lineage` and `search_kg` result carry a `freshness` block (indexed and current commit, source drift counts, result staleness reasons, changed hand-off docs, one-line `summary`, `refresh` make targets).
 - **Performance Evidence Discipline:** Maintain `docs/design/known_bottlenecks.md` and `docs/design/bottleneck_assessment_plan.md`, strictly labeling every performance claim as **measured**, **read from code**, or **estimate**, with git SHA, hardware, Kokkos backend, and median-of-5 timings.
 
 ---

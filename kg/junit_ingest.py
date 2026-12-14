@@ -25,6 +25,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _SEVERITY = {"error": 0, "fail": 1, "skip": 2, "pass": 3}
+#: Suite properties written by ``kg/provenance.py`` (OPEN_ISSUES S-9).
+PROVENANCE_KEYS = (
+    "source_fingerprint",
+    "git_dirty",
+    "recorded_at",
+    "source_changed_during_run",
+    "executable_older_than_sources",
+    "command",
+)
 
 
 @dataclass
@@ -98,6 +107,9 @@ class JunitRun:
 
     Invariants:
         - ``mtime`` is the filesystem modification timestamp of ``path``.
+        - ``provenance`` holds the stamp written by ``kg/provenance.py`` (``source_fingerprint``,
+          ``git_dirty``, ``recorded_at``, ``source_changed_during_run``, ``executable_older_than_sources``,
+          ``command``); empty for an unstamped report (OPEN_ISSUES S-9).
 
     SIESTA/AE Mapping:
         Direct analogue of ``jsiesta.kg.junit_ingest.JunitRun``.
@@ -108,6 +120,7 @@ class JunitRun:
     git_commit: str
     mtime: float
     results: list[TestResult]
+    provenance: dict[str, str] = field(default_factory=dict)
 
 
 def suite_of(classname: str) -> str | None:
@@ -206,6 +219,7 @@ def parse_junit(path: Path, platform: str = "local") -> JunitRun:
         git_commit=suite_props.get("git_commit", ""),
         mtime=path.stat().st_mtime,
         results=results,
+        provenance={k: suite_props[k] for k in PROVENANCE_KEYS if k in suite_props},
     )
 
 

@@ -57,17 +57,21 @@ tutorials:
 kg: docs
 	$(PY) kg/build_kg.py
 
+# Each report is stamped with the source fingerprint, commit and dirty state it ran against
+# (kg/provenance.py), so the KG can tell whether its test results still describe the sources (S-9).
+STAMP := $(PY) kg/provenance.py run --junit
+
 test:
 	mkdir -p $(REPORTS)
-	./build/cpu-serial/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_serial.junit.xml
-	OMP_PROC_BIND=false ./build/cpu-openmp/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_openmp.junit.xml
-	$(PYTEST) -q -rfEs --junitxml=$(REPORTS)/pytest.junit.xml
+	$(STAMP) $(REPORTS)/ctest_serial.junit.xml -- ./build/cpu-serial/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_serial.junit.xml
+	OMP_PROC_BIND=false $(STAMP) $(REPORTS)/ctest_openmp.junit.xml -- ./build/cpu-openmp/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_openmp.junit.xml
+	$(STAMP) $(REPORTS)/pytest.junit.xml -- $(PYTEST) -q -rfEs --junitxml=$(REPORTS)/pytest.junit.xml
 
 test-refs:
 	mkdir -p $(REPORTS)
-	./build/cpu-serial/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_serial.junit.xml
-	OMP_PROC_BIND=false ./build/cpu-openmp/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_openmp.junit.xml
-	$(PYTEST) -q -rfEs --require-refs --junitxml=$(REPORTS)/pytest.junit.xml
+	$(STAMP) $(REPORTS)/ctest_serial.junit.xml -- ./build/cpu-serial/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_serial.junit.xml
+	OMP_PROC_BIND=false $(STAMP) $(REPORTS)/ctest_openmp.junit.xml -- ./build/cpu-openmp/siesta_kokkos_tests --reporter junit -o $(REPORTS)/ctest_openmp.junit.xml
+	$(STAMP) $(REPORTS)/pytest.junit.xml -- $(PYTEST) -q -rfEs --require-refs --junitxml=$(REPORTS)/pytest.junit.xml
 
 kg-results:
 	$(PY) kg/build_kg.py \

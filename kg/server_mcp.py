@@ -12,6 +12,8 @@ Algorithm:
 Invariants:
     - Read-only; never mutates source files or database state.
     - Separates source-hash staleness (``up_to_date``) from test-result staleness (``results_stale``).
+    - The ``initialize`` instructions and every session, lineage and search result carry the KG's
+      freshness (indexed and current revision, test-result staleness; OPEN_ISSUES S-9).
 
 SIESTA/AE Mapping:
     Adapts ``jsiesta/kg/server_mcp.py`` for C++20/Kokkos entities and multi-backend JUnit XML.
@@ -32,7 +34,8 @@ from mcp.server.mcpserver import MCPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from kg import SCHEMA_VERSION
-from kg.build_kg import code_fingerprint, digest, git_identity, is_results_relevant
+from kg.build_kg import digest
+from kg.provenance import git_state, source_fingerprint
 
 BASE = Path(__file__).resolve().parent.parent
 KG_DB_PATH = BASE / "kg" / "current" / "docs_kg.db"
@@ -162,6 +165,7 @@ class ProgressiveKG:
 
         Invariants:
             - Never promotes ``self_consistent_only`` modules into ``verified_modules``.
+            - Starts with ``freshness`` (:meth:`freshness`): verification states are only as current as it says.
 
         SIESTA/AE Mapping:
             Matches ``jsiesta.kg.server_mcp.ProgressiveKG.resume_session_context``.
@@ -196,6 +200,7 @@ class ProgressiveKG:
                 )
             ]
         return {
+            "freshness": self.freshness(),
             "metadata": meta,
             "memory_summary": mem["content"] if mem else "",
             "verified_modules": verified_mods,
@@ -223,6 +228,7 @@ class ProgressiveKG:
 
         Invariants:
             - Read-only traversal bounded to matched IDs and ancestors.
+            - Carries ``freshness`` (:meth:`freshness`) next to the validation nodes it reports.
 
         SIESTA/AE Mapping:
             Matches ``jsiesta.kg.server_mcp.ProgressiveKG.trace_physics_lineage``.
@@ -297,6 +303,7 @@ class ProgressiveKG:
                         row[key] = details[key]
                 validations.append(row)
         return {
+            "freshness": self.freshness(),
             "term": term,
             "code_entities": code_rows,
             "theory_nodes": theory_out,
@@ -306,20 +313,24 @@ class ProgressiveKG:
         }
 
     def check_staleness(self) -> dict[str, Any]:
-        """Compare live workspace SHA256 hashes against recorded KG ``tracked_files``.
+        """Compare the live workspace with the KG snapshot and the test reports it ingested.
 
         Theory:
-            Detects when C++, Python, theory, or test files changed after the last KG build.
+            Three separate questions (OPEN_ISSUES S-9): do the indexed sources still match the files
+            (``up_to_date``), do the ingested test results still describe these sources
+            (``results_stale``), and did the hand-off documents change (``stale_handoff_docs``).
 
         Algorithm:
-            Rehashes tracked files and scans live directories, reporting ``up_to_date``,
-            ``results_stale``, and ``stale_handoff_docs`` separately.
+            Rehashes tracked files and scans live directories for new ones; compares the source
+            fingerprint stamped in each JUnit report (``kg/provenance.py``) with the live fingerprint
+            and with the one recorded when the KG was built.
 
         Returns:
-            Dictionary summarizing source and test-result freshness.
+            Dictionary with the per-file detail and a ``freshness`` summary (see :meth:`freshness`).
 
         Invariants:
             - Editing ``MEMORY.md`` or ``logs/*.md`` does not mark ``up_to_date`` false.
+            - A report without a stamped source fingerprint counts as stale: its revision is unknown.
 
         SIESTA/AE Mapping:
             Matches ``jsiesta.kg.server_mcp.ProgressiveKG.check_staleness`` (D-019).
@@ -365,47 +376,108 @@ class ProgressiveKG:
         handoff = [p for p in stale + missing if _is_handoff_doc(p)]
         stale = [p for p in stale if not _is_handoff_doc(p)]
         missing = [p for p in missing if not _is_handoff_doc(p)]
-        return {
+        live_fp = source_fingerprint(root)
+        out: dict[str, Any] = {
             "up_to_date": not stale and not missing and not added,
-            "results_stale": self._results_staleness(meta, root, tracked),
+            "results_stale": self._results_staleness(meta, live_fp),
             "stale_handoff_docs": handoff,
             "stale_files": stale,
             "missing_files": missing,
             "untracked_files": added,
             "snapshot_sha256": meta.get("snapshot_sha256"),
         }
+        out["freshness"] = self._summarize(meta, root, live_fp, out)
+        return out
+
+    def freshness(self) -> dict[str, Any]:
+        """Indexed revision, current revision and test-result freshness, in one short block.
+
+        Theory:
+            Every answer drawn from the KG is only as current as the snapshot and the test reports
+            behind it; this block travels with the session-start and lineage results so that an
+            agent sees it before relying on them (OPEN_ISSUES S-9).
+
+        Algorithm:
+            Runs :meth:`check_staleness` and returns its ``freshness`` summary.
+
+        Returns:
+            ``{"indexed", "current", "sources", "results", "handoff_docs_changed", "summary",
+            "refresh"}``.
+
+        Invariants:
+            - Read-only; costs one rehash of the tracked and source files.
+
+        SIESTA/AE Mapping:
+            Not applicable (project infrastructure).
+        """
+        return dict(self.check_staleness()["freshness"])
 
     @staticmethod
-    def _results_staleness(meta: dict[str, str], root: Path, tracked: dict[str, str]) -> dict[str, Any]:
+    def _summarize(meta: dict[str, str], root: Path, live_fp: str, st: dict[str, Any]) -> dict[str, Any]:
+        cur = git_state(root)
+        indexed_fp = meta.get("source_fingerprint", "")
+        indexed = {
+            "commit": meta.get("git_commit", ""),
+            "dirty": bool(meta.get("git_dirty")),
+            "built_at": meta.get("built_at", ""),
+            "source_fingerprint": indexed_fp,
+        }
+        current = {"commit": cur["commit"], "dirty": cur["dirty"], "source_fingerprint": live_fp}
+        res = st["results_stale"]
+        n_s, n_a, n_m = len(st["stale_files"]), len(st["untracked_files"]), len(st["missing_files"])
+
+        def label(commit: str, dirty: bool) -> str:
+            name = commit[:8] if commit and commit != "not-a-git-repository" else "no commit"
+            return name + (" (uncommitted changes)" if dirty else "")
+
+        parts = [
+            f"KG indexed {meta.get('built_at', '')[:10] or '?'} at "
+            f"{label(meta.get('git_commit', ''), bool(meta.get('git_dirty')))}; "
+            f"now {label(cur['commit'], cur['dirty'])}.",
+            "Indexed sources current." if st["up_to_date"]
+            else f"Indexed sources out of date: {n_s} changed, {n_a} new, {n_m} removed.",
+            "Test results current." if not res["stale"]
+            else f"Test results stale: {'; '.join(res['reasons'][:3])}" + (" ..." if len(res["reasons"]) > 3 else "."),
+        ]
+        if st["stale_handoff_docs"]:
+            parts.append(f"Hand-off docs changed: {', '.join(st['stale_handoff_docs'][:4])}.")
+        refresh = []
+        if not st["up_to_date"] or st["stale_handoff_docs"]:
+            refresh.append("make kg")
+        if res["stale"]:
+            refresh.append("make test kg-results")
+        return {
+            "indexed": indexed,
+            "current": current,
+            "sources": {"up_to_date": st["up_to_date"], "changed": n_s, "new": n_a, "removed": n_m},
+            "results": {"stale": res["stale"], "reasons": res["reasons"]},
+            "handoff_docs_changed": st["stale_handoff_docs"],
+            "summary": " ".join(parts),
+            "refresh": refresh,
+        }
+
+    @staticmethod
+    def _results_staleness(meta: dict[str, str], live_fp: str) -> dict[str, Any]:
         files = json.loads(meta.get("junit_files", "[]"))
         if not files:
-            return {"stale": True, "reasons": ["no JUnit results ingested"]}
+            return {"stale": True, "reasons": ["no JUnit results ingested"], "files": []}
         reasons: list[str] = []
-        recorded = meta.get("code_fingerprint")
-        if recorded:
-            # Content-based (E8): committing or checking out unchanged code keeps the results valid.
-            live = {rel: digest(root / rel) for rel in tracked if (root / rel).is_file()}
-            if code_fingerprint(live) != recorded or len(live) != len(tracked):
-                changed = sorted(rel for rel in tracked if is_results_relevant(rel)
-                                 and (rel not in live or live[rel] != tracked[rel]))
-                reasons.append(f"code changed since the results were produced: {', '.join(changed[:8])}"
-                               + (" ..." if len(changed) > 8 else ""))
-            return {"stale": bool(reasons), "reasons": reasons, "files": files}
-        head = git_identity(root)["commit"]
-        newest_code = max(
-            (
-                (root / rel).stat().st_mtime
-                for rel in tracked
-                if not _is_handoff_doc(rel) and not rel.startswith("reports/") and (root / rel).is_file()
-            ),
-            default=0.0,
-        )
+        indexed_fp = meta.get("source_fingerprint", "")
         for f in files:
-            if f.get("git_commit") and f["git_commit"] != head:
-                now = head[:8] if head else "unknown"
-                reasons.append(f"{f['platform']}: results from commit {f['git_commit'][:8]}, HEAD is {now}")
-            if newest_code > float(f["mtime"]):
-                reasons.append(f"{f['platform']}: a tracked file changed after the results were written")
+            plat = f["platform"]
+            fp = f.get("source_fingerprint", "")
+            if not fp:
+                reasons.append(f"{plat}: report has no source fingerprint, revision unknown")
+                continue
+            at = (f.get("git_commit", "")[:8] or "?") + ("+changes" if f.get("git_dirty") == "true" else "")
+            if fp != live_fp:
+                reasons.append(f"{plat}: sources changed since the tests ran (at {at})")
+            if indexed_fp and fp != indexed_fp:
+                reasons.append(f"{plat}: the report (at {at}) and the KG index were made from different sources")
+            if f.get("source_changed_during_run") == "true":
+                reasons.append(f"{plat}: sources changed while the tests ran")
+            if f.get("executable_older_than_sources") == "true":
+                reasons.append(f"{plat}: the test executable was older than the C++ sources")
         return {"stale": bool(reasons), "reasons": reasons, "files": files}
 
     def search(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
@@ -437,6 +509,38 @@ class ProgressiveKG:
                 (query, max(1, min(limit, 50))),
             ).fetchall()
             return [dict(r) for r in rows]
+
+
+def startup_instructions(db_path: Path | str) -> str:
+    """Server instructions sent with the MCP ``initialize`` response, including KG freshness.
+
+    Theory:
+        An agent reads the instructions before any tool call, so stale evidence is flagged at entry
+        rather than after it has been relied on (OPEN_ISSUES S-9).
+
+    Algorithm:
+        Fixed usage text followed by :meth:`ProgressiveKG.freshness` ``summary`` and refresh commands.
+
+    Parameters:
+        db_path: The ``docs_kg.db`` the server will serve.
+
+    Returns:
+        Instruction text; it names the error instead when the database cannot be opened.
+
+    Invariants:
+        - Never raises; the server starts even without a usable database.
+
+    SIESTA/AE Mapping:
+        Not applicable (project infrastructure).
+    """
+    text = ("Read-only knowledge graph of siesta_kokkos. Call resume_session_context first; every lineage "
+            "and search result carries a 'freshness' block: check it before relying on verification status.")
+    try:
+        f = ProgressiveKG(db_path).freshness()
+    except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
+        return f"{text} Freshness unknown: {exc}."
+    refresh = f" Refresh with: {', '.join(f['refresh'])}." if f["refresh"] else ""
+    return f"{text} At server start: {f['summary']}{refresh}"
 
 
 def _kg() -> ProgressiveKG:
@@ -536,7 +640,7 @@ def search_kg(query: str, limit: int = 12) -> dict[str, Any]:
         Matches ``jsiesta.kg.server_mcp.search_kg``.
     """
     kg = _kg()
-    return {"results": kg.search(query, limit), "metadata": kg.metadata()}
+    return {"freshness": kg.freshness(), "results": kg.search(query, limit), "metadata": kg.metadata()}
 
 
 if __name__ == "__main__":
@@ -544,4 +648,6 @@ if __name__ == "__main__":
     p.add_argument("database", nargs="?", type=Path, default=KG_DB_PATH)
     args = p.parse_args()
     KG_DB_PATH = args.database
+    # The first thing a client sees (initialize response) states how current the KG is (OPEN_ISSUES S-9).
+    mcp._lowlevel_server.instructions = startup_instructions(KG_DB_PATH)
     mcp.run()

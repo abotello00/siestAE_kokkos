@@ -45,6 +45,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from kg import SCHEMA_VERSION
 from kg.junit_ingest import JunitRun, TestResult, aggregate_status, parse_junit, suite_summary
+from kg.provenance import source_fingerprint
 
 REQUIRED_SECTIONS = ("Theory", "Algorithm", "Invariants", "SIESTA/AE Mapping")
 
@@ -1085,12 +1086,15 @@ def build_kg(
                     "git_commit": r.git_commit,
                     "mtime": r.mtime,
                     "n_results": len(r.results),
+                    **r.provenance,
                 }
                 for r in junit_runs
             ],
             sort_keys=True,
         ),
         "code_fingerprint": code_fingerprint(all_hashes),
+        # Same fingerprint as the one kg/provenance.py stamps into the test reports (OPEN_ISSUES S-9).
+        "source_fingerprint": source_fingerprint(root),
         "snapshot_sha256": hashlib.sha256(
             "".join(f"{k}:{v}\n" for k, v in sorted(all_hashes.items())).encode()
         ).hexdigest(),
