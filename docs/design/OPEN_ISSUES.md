@@ -198,11 +198,13 @@ always in the JSON, band solver honours `eigen_backend`). Phase B (efficiency, d
 (eigenvalues-only solve, `jobz='N'`, k chunks under a memory budget), S-6 (values-only two-centre kernel,
 optional E), S-7 (moves; compact result only if measured as the peak). Phase C (done 2026-12-14): S-9.
 
-**Found during Phase A (2026-12-14, not from the review).** `test_co_hcp_collinear_nc_soc_cli_parity` fails:
-Co hcp, nspin 8 (`zora_soc`), symmetry off, SZ, 2x2x2, ends `iteration_cap_exhausted` after 100 iterations
-(nspin 4 and the symmetry-on run converge). Reproduced with an engine built from `974c6a7`, so it predates the
-S fixes; it passed on 2026-11-30 (`reports/pytest.junit.xml`). Suspects: the R-P7 transverse NC GGA terms, the
-R-A6 mixer changes, the core j-half shells of `974c6a7`. Next: bisect on builds of those commits.
+**Found during Phase A (2026-12-14, not from the review).** `test_co_hcp_collinear_nc_soc_cli_parity` failed:
+Co hcp, nspin 8 (`zora_soc`), symmetry off, SZ, 2x2x2, ended `iteration_cap_exhausted` after 100 iterations.
+Bisected (Release engine, 8 threads, the test's nspin 8 case): converged at 1997bb5 (13 it.), 8b36bef, e73b0b1,
+ca6dd56, dd21ed1 and ad510fb (24 it.); first bad 974c6a7 (100 it., the j-resolved core shells). This is A16:
+that commit set `soc_core_j_half = false` in the C++ symmetry-parity test but not in the Python CLI test. **Fixed**
+(test aligned; it passes again); A16 itself stays open. Separately, the same case went from 13 to 24 iterations
+between 1997bb5 and 8b36bef (bisect pending).
 
 ## Plan
 

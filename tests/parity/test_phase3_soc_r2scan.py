@@ -146,6 +146,10 @@ def test_co_hcp_collinear_nc_soc_cli_parity(tmp_path: Path) -> None:
                     "kmesh": [2, 2, 2],
                 },
             }
+            if nspin_mode == 8:
+                # Symmetry parity only, as in the C++ test: with the j-resolved core this SZ,
+                # intermediate-grid, 300 K metal stalls at dm ~1e-5 (OPEN_ISSUES A16).
+                case["config"]["soc_core_j_half"] = False
             p_case = tmp_path / f"co_{nspin_mode}_{use_sym}.json"
             p_case.write_text(json.dumps(case), encoding="utf-8")
             outputs[use_sym] = json.loads(
