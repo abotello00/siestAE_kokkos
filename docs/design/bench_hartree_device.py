@@ -99,6 +99,8 @@ def main() -> None:
                 "ewald_eta": case["config"]["ewald_eta"] or (auto_ewald_eta(case) if periodic else None),
                 "converged": res.get("converged"),
                 "profile": prof,
+                "backends": res.get("backends"),
+                "timing": res.get("timing"),
             }
             key = f"{name}:{backend}" if scale == 1.0 else f"{name}:{backend}:eta{scale:g}"
             if grid_backend != "auto":

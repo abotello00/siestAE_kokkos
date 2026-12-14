@@ -35,7 +35,7 @@ The report
 The report written to standard output has these parts, in order:
 
 * **Warnings** for input keywords that were not used, with a hint when the keyword is a SIESTA feature that
-  has another form here (``MeshCutoff`` -> ``SK.Grid``).
+  has another form here (``MeshCutoff`` -> ``SK.Grid``), and warnings from the engine (``WARNING: engine:``).
 * **Structure**: lattice vectors and atoms in Angstrom, as understood.
 * **Settings**: functional, spin, relativistic treatment, basis, grid, k-mesh, temperature, symmetry.
 * **Species and basis**: for each species the radial functions (core shells, valence zetas, polarisation)
@@ -47,6 +47,9 @@ The report written to standard output has these parts, in order:
   dispersion, entropy), the total and free energies, the Fermi level, and the band edges or HOMO/LUMO.
 * **Forces** and, for periodic systems, the **stress tensor** and **pressure**.
 * **Mulliken populations** (and moments for spin-polarised runs).
+* **Backends** where the Hartree terms, the grid work and the eigensolver ran, and **Time**: the SCF driver
+  (setup, SCF, forces and stress), the band structure and tight-binding export when requested, the engine
+  process (from its start to its output) and the elapsed time of the whole run, with the thread count.
 
 Output files
 ------------

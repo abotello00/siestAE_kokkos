@@ -87,7 +87,7 @@ def run_skk(st: Structure, n: int) -> dict:
     return {"code": "skk", "n_cores": n, "wall_s": wall, "ok": bool(res.converged),
             "scf_iterations": res.n_iterations, "energy_ev": res.energy_ev,
             "n_orbitals": res.n_orbitals, "n_grid_points": res.n_grid_points,
-            "timings": res.timings}
+            "timings": res.timings, "backends": res.backends}
 
 
 def main() -> None:

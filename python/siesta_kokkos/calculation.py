@@ -25,6 +25,7 @@ SIESTA/AE Mapping:
 from __future__ import annotations
 
 import re
+import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
@@ -493,7 +494,9 @@ class Calculation:
         extra = ["--profile-scf"] if profile else []
         if self.settings.grid_cache_mb is not None:
             extra += ["--grid-cache-mb", str(int(self.settings.grid_cache_mb))]
+        t_start = time.perf_counter()
         raw = run_case(case, extra=extra or None, threads=threads)
+        elapsed = time.perf_counter() - t_start
         band_obj = None
         if bands is not None and "bands" in raw and x is not None and k_path is not None:
             band_obj = BandStructure(
@@ -502,6 +505,7 @@ class Calculation:
                 fermi_level_ev=float(raw["fermi_energy_ha"]) * HARTREE_EV, ticks=tuple(ticks), labels=bands.labels,
             )
         res = Results(raw, self.structure, band_obj)
+        res.timings["elapsed"] = elapsed  # S-8: engine start-up, input and JSON transfer included
         if not res.converged:
             warnings.warn(
                 f"SCF of {self.label!r} did not converge ({res.outcome} after {res.n_iterations} iterations); "

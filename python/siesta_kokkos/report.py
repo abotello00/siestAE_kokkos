@@ -180,7 +180,15 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
         stages = ", ".join(f"{k} {'device' if b[k].get('on_device') else 'host'}"
                            for k in ("hartree", "grid", "eigen", "bands_eigen") if k in b)
         w(f"Backends: {stages} ({b.get('execution_space', '?')}, concurrency {b.get('concurrency', '?')})")
-    w(f"Wall time: {res.timings['total']:.2f} s")
+    # S-8: the driver time leaves out bands, exports and process start-up; show each part.
+    t = res.timings
+    parts = [f"SCF driver {t['total']:.2f}"]
+    parts += [f"{name} {t[k]:.2f}" for k, name in (("bands", "bands"), ("tight_binding", "tight binding"))
+              if t.get(k, 0.0) > 0.0]
+    parts += [f"{name} {t[k]:.2f}" for k, name in (("engine", "engine process"), ("elapsed", "elapsed"))
+              if k in t]
+    threads = res.raw.get("timing", {}).get("threads")
+    w("Time (s): " + ", ".join(parts) + (f" ({threads} threads)" if threads else ""))
     return "\n".join(out) + "\n"
 
 

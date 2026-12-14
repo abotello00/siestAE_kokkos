@@ -532,3 +532,21 @@ def test_backends_reported_and_device_fallback_visible(tmp_path: Path) -> None:
     with pytest.warns(sk.EngineWarning, match="using LAPACK"):
         dev = calc.with_settings(eigen_backend="device").run(threads=2)
     assert dev.backends["eigen"] == {"requested": "device", "on_device": False}
+
+
+@needs_engine
+def test_time_split_driver_bands_engine_elapsed() -> None:
+    """The driver time leaves out bands; engine and elapsed times contain the parts (S-8)."""
+    from siesta_kokkos.report import format_report
+
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    res = calc.run(threads=2, bands=sk.BandPath.from_labels("fcc", "G-X-W", n_points=40))
+    t = res.timings
+    assert {"total", "bands", "engine", "elapsed"} <= set(t) and "tight_binding" in t
+    assert t["bands"] > 0.0 and t["tight_binding"] == 0.0
+    assert t["engine"] >= t["total"] + t["bands"]
+    assert t["elapsed"] >= t["engine"]
+    assert res.raw["timing"]["threads"] == res.backends["concurrency"]
+    text = format_report(calc, res)
+    assert "Time (s): SCF driver" in text and ", bands " in text and "elapsed" in text
+    assert "Wall time" not in text

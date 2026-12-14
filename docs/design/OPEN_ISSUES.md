@@ -187,7 +187,7 @@ Nine findings on the CLI, Python, SCF and band paths at `974c6a7`, prefixed `S-`
 | S-5 | Band path runs a full solve (occupations, D, E, Mulliken) and keeps all overlap factors and eigenvectors | **Confirmed**; reviewer's prototype: band stage -43 % (Si DZP, 460 points); memory ~32 N^2 bytes per complex k-point is the larger issue | open |
 | S-6 | Two-centre derivatives and E (energy-density matrix) built for energy-only runs | **Confirmed**: `evaluate()` delegates to `evaluate_with_derivatives`, symmetry engine allocates the derivative arrays; only forces read them. E costs a second GEMM per k per iteration | open |
 | S-7 | Result handoff copies grid, basis, pattern, species, H, S | **Confirmed**, impact bounded by the grid size (52 bytes per point); measure whether handoff is the peak before a compact result | open (low) |
-| S-8 | "Wall time" is the driver time, excluding bands and exports | **Confirmed** (`prof.total_s` stops before the exports) | open |
+| S-8 | "Wall time" is the driver time, excluding bands and exports | **Confirmed** (`prof.total_s` stops before the exports) | **fixed**: engine `timing` block (driver, bands, tight binding, engine process from start, threads); `Results.timings` `bands`, `tight_binding`, `engine`, `elapsed` (`total` stays the driver); report `Time (s):` line instead of "Wall time"; bench scripts record `backends` |
 | S-9 | Knowledge-graph freshness not visible at entry | **Confirmed**, re-run: 69 stale, 19 untracked, 3 stale handoff docs; JUnit files carry no commit | open (tooling) |
 
 **Plan.** Phase A (correctness of outputs, first): S-1 (whitelisted scales, counts >= 1, one input validation

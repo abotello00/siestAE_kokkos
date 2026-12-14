@@ -25,6 +25,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <fstream>
@@ -658,6 +659,13 @@ int run_pseudo_atom(const std::string& path) {
     return 0;
 }
 
+/// Process start (static initialization), for the engine's elapsed time (review S-8).
+const std::chrono::steady_clock::time_point kProcessStart = std::chrono::steady_clock::now();
+
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
 /// Non-self-consistent eigenvalues of the converged \f$H[D_{\text{out}}]\f$ at given k-points.
 json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
                               const siesta_kokkos::core::Structure& structure,
@@ -875,22 +883,28 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
     const bool provisional = !converged && usable && jcfg.value("provisional_exports", false);
     const bool exports_allowed = converged || provisional;
     json skipped = json::array();
+    double tight_binding_s = 0.0;
+    double bands_s = 0.0;
     if (jcfg.contains("tight_binding_output")) {
         if (exports_allowed) {
+            const auto t_tb = std::chrono::steady_clock::now();
             auto tb_path = jcfg.at("tight_binding_output").get<std::string>();
             if (provisional) {
                 tb_path += ".provisional";
             }
             write_tight_binding(tb_path, res, case_in.structure, case_in.config);
             out["tight_binding_output"] = tb_path;
+            tight_binding_s = seconds_since(t_tb);
         } else {
             skipped.push_back("tight_binding");
         }
     }
     if (jcfg.contains("band_kpoints")) {
         if (exports_allowed) {
+            const auto t_bands = std::chrono::steady_clock::now();
             const auto band_k = jcfg.at("band_kpoints").get<std::vector<std::array<double, 3>>>();
             out["bands"] = compute_band_eigenvalues(res, case_in.structure, case_in.config, band_k);
+            bands_s = seconds_since(t_bands);
         } else {
             skipped.push_back("bands");
         }
@@ -933,6 +947,13 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
             {"concurrency", binfo.concurrency},
         };
     }
+    // S-8: driver time (total_time_s) excludes the exports; engine_s runs from process start
+    // (Kokkos initialization, input) to here, before the JSON is written.
+    out["timing"] = {{"driver_s", res.profile.total_s},
+                     {"bands_s", bands_s},
+                     {"tight_binding_s", tight_binding_s},
+                     {"engine_s", seconds_since(kProcessStart)},
+                     {"threads", binfo.concurrency}};
     std::cout << out.dump(2) << '\n';
     return 0;
 }
