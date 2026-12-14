@@ -146,6 +146,8 @@ struct SCFProfileTimings {
     bool grid_on_device = false;
     /// Whether the dense eigen-decompositions ran on the device (cuSOLVER).
     bool eigen_on_device = false;
+    /// Whether the Hartree point loops ran on a device execution space (not host-accessible).
+    bool hartree_on_device = false;
 };
 
 /**

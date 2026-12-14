@@ -29,7 +29,7 @@ from pathlib import Path
 from siesta_kokkos import __version__
 from siesta_kokkos.fdf import read_fdf
 from siesta_kokkos.report import format_report, write_files
-from siesta_kokkos.runner import EngineError, find_engine
+from siesta_kokkos.runner import EngineError, EngineWarning, find_engine
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -106,11 +106,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         with warnings.catch_warnings():
             # Printed below with the CLI option instead (S-3).
             warnings.filterwarnings("ignore", message="not computed", category=RuntimeWarning)
+            warnings.filterwarnings("ignore", category=EngineWarning)  # printed below (S-4)
             res = calc.run(bands=inp.band_path, threads=args.threads, profile=args.profile,
                            provisional_exports=args.provisional_exports)
     except (EngineError, FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 1
+    for w in res.engine_warnings:  # also in the report; stderr reaches the terminal when stdout is redirected
+        print(f"WARNING: engine: {w}", file=sys.stderr)
     print(format_report(calc, res, system_name=inp.system_name, unused=inp.unused, hints=inp.hints), end="")
     if args.profile:
         print("Timings (s): " + ", ".join(f"{k} {v:.3f}" for k, v in res.timings.items() if v > 0.005))

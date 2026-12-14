@@ -464,7 +464,20 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
         {"grid_total_orbital_bytes", p.grid_total_orbital_bytes},
         {"grid_on_device", p.grid_on_device},
         {"eigen_on_device", p.eigen_on_device},
+        {"hartree_on_device", p.hartree_on_device},
     };
+}
+
+/// "auto", "host" or "device" for the Hartree, grid and eigensolver backend enums (same order).
+template <class Backend> const char* backend_name(Backend b) {
+    switch (static_cast<int>(b)) {
+    case 1:
+        return "host";
+    case 2:
+        return "device";
+    default:
+        return "auto";
+    }
 }
 
 /// Reshape a flat `[block][k][band]` eigenvalue array into nested JSON arrays.
@@ -659,10 +672,13 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
     kg.k_frac = k_frac;
     kg.weights.assign(k_frac.size(), 1.0 / static_cast<double>(k_frac.size()));
     siesta_kokkos::scf::LapackEigenSolver solver;
+    solver.set_backend(config.eigen_backend); // S-4: the SCF's eigensolver backend, not Auto
     solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
     const auto sol =
         solver.solve(res.h_out, config.nspin, res.n_electrons, config.electronic_temperature_k);
     const bool is_nc = (config.nspin == 4 || config.nspin == 8);
+    bands["eigen_on_device"] =
+        solver.uses_device_eigen(is_nc ? 2 * res.basis.n_orb : res.basis.n_orb);
     const std::size_t n_blk = is_nc ? 1 : static_cast<std::size_t>(config.nspin);
     bands["eigenvalues_ha"] = nest_eigenvalues(sol.eigenvalues, n_blk, k_frac.size());
     return bands;
@@ -887,10 +903,30 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
                                   {"reason", (usable ? "SCF not converged: " : "SCF failed: ") +
                                                  out["outcome"].get<std::string>()}};
     }
+    // Requested and actual backend per stage, in every run (S-4).
+    const auto binfo = siesta_kokkos::core::query_backend_info();
+    const auto& cfg = case_in.config;
+    out["backends"] = {
+        {"execution_space", binfo.execution_space},
+        {"device_memory_space", binfo.device_memory_space},
+        {"concurrency", binfo.concurrency},
+        {"hartree",
+         {{"requested", backend_name(cfg.hartree_backend)},
+          {"on_device", res.profile.hartree_on_device}}},
+        {"grid",
+         {{"requested", backend_name(cfg.grid_backend)},
+          {"on_device", res.profile.grid_on_device}}},
+        {"eigen",
+         {{"requested", backend_name(cfg.eigen_backend)},
+          {"on_device", res.profile.eigen_on_device}}},
+    };
+    if (out.contains("bands")) {
+        out["backends"]["bands_eigen"] = {{"requested", backend_name(cfg.eigen_backend)},
+                                          {"on_device", out["bands"]["eigen_on_device"]}};
+    }
     if (flags.profile_scf || flags.audit_transfers) {
         out["n_grid_batches"] = res.grid.batch_plan.n_batches;
         out["profile"] = profile_to_json(res.profile);
-        const auto binfo = siesta_kokkos::core::query_backend_info();
         out["backend"] = {
             {"execution_space", binfo.execution_space},
             {"device_memory_space", binfo.device_memory_space},

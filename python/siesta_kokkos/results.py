@@ -269,6 +269,9 @@ class Results:
         self.exports_skipped: list[str] = list(skipped.get("items", []))
         self.exports_skipped_reason: str = str(skipped.get("reason", ""))
         self.exports_provisional: bool = bool(raw.get("exports_provisional", False))
+        # S-4: requested and actual backend per stage ({} for engine output from before it was reported).
+        self.backends: dict[str, Any] = dict(raw.get("backends", {}))
+        self.engine_warnings: list[str] = list(raw.get("engine_warnings", []))
         self.timings: dict[str, float] = {"total": float(raw.get("total_time_s", 0.0))}
         for k, v in raw.get("profile", {}).items():
             if isinstance(v, float) and k.endswith("_s"):

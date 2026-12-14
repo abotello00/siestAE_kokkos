@@ -100,6 +100,12 @@ where the Hartree loops and the grid density and potential matrix run: ``auto`` 
 the host otherwise), ``host`` or ``device``. GPU and host results agree to 1e-15 relative in the total energy and
 to 1e-16 in forces and stress.
 
+Where each stage actually ran is in ``Results.backends`` (``hartree``, ``grid``, ``eigen`` and, with bands,
+``bands_eigen``: the requested value and ``on_device``; also the execution space and thread count) and on the
+report's ``Backends:`` line. When a requested device stage stays on the host the engine warns; the warning
+reaches Python as an :class:`~siesta_kokkos.runner.EngineWarning`, ``Results.engine_warnings`` and the CLI's
+standard error.
+
 Measured on a Snellius H100 node, CUDA build, 18 Zen 4 host cores; Si-64, SZ, Gamma, **no symmetry**, 11 SCF
 iterations, one single point with forces and stress (``docs/design/bench_hartree_device.py``, D-028, D-029,
 D-030). "Host only" keeps everything on the 18 cores (orbitals streamed):

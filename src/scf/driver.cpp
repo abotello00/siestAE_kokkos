@@ -428,6 +428,17 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     prof.free_atom_zora_s += elapsed_s(t0);
 
+    // Hartree point loops: the default execution space unless "host" was asked for; on CPU builds
+    // that space is the host (S-4: report and warn, as for the grid and eigensolver backends).
+    constexpr bool kHasDeviceSpace =
+        !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible;
+    prof.hartree_on_device =
+        kHasDeviceSpace && eff_cfg.hartree_backend != core::HartreeBackend::Host;
+    if (eff_cfg.hartree_backend == core::HartreeBackend::Device && !kHasDeviceSpace) {
+        std::cerr << "siesta_kokkos: warning: hartree_backend \"device\" requested, but this build "
+                     "has no device execution space; the Hartree terms run on the host\n";
+    }
+
     t0 = Clock::now();
     LapackEigenSolver eigensolver;
     eigensolver.set_backend(eff_cfg.eigen_backend);

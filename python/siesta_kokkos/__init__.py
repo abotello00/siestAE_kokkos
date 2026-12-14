@@ -32,7 +32,7 @@ __version__ = "0.1.0"
 from siesta_kokkos.calculation import Calculation, Settings, free_atom, run_many
 from siesta_kokkos.fdf import FdfInput, read_fdf, read_fdf_text
 from siesta_kokkos.results import BandPath, BandStructure, Results
-from siesta_kokkos.runner import EngineError, find_engine
+from siesta_kokkos.runner import EngineError, EngineWarning, find_engine
 from siesta_kokkos.structure import Structure, atomic_number, bulk, molecule
 from siesta_kokkos.tight_binding import TightBinding, load_tight_binding
 
@@ -41,6 +41,7 @@ __all__ = [
     "BandStructure",
     "Calculation",
     "EngineError",
+    "EngineWarning",
     "FdfInput",
     "Results",
     "Settings",

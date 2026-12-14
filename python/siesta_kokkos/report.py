@@ -87,6 +87,8 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
         for u in unused:
             hint = (hints or {}).get(u)
             w(f"WARNING: input keyword {u!r} was not used" + (f" ({hint})" if hint else ""))
+    for msg in res.engine_warnings:
+        w(f"WARNING: engine: {msg}")
     w("")
     w(f"Structure: {st.n_atoms} atoms, " + (f"periodic, volume {st.volume_ang3:.4f} Ang^3" if st.is_periodic
                                              else "molecule (non-periodic, no box)"))
@@ -173,6 +175,11 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
         m = res.total_magnetic_moment
         w(f"    total moment ({m[0]:.4f} {m[1]:.4f} {m[2]:.4f}) mu_B")
     w("")
+    if res.backends:
+        b = res.backends
+        stages = ", ".join(f"{k} {'device' if b[k].get('on_device') else 'host'}"
+                           for k in ("hartree", "grid", "eigen", "bands_eigen") if k in b)
+        w(f"Backends: {stages} ({b.get('execution_space', '?')}, concurrency {b.get('concurrency', '?')})")
     w(f"Wall time: {res.timings['total']:.2f} s")
     return "\n".join(out) + "\n"
 

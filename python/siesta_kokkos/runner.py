@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,55 @@ def _build_dirs() -> tuple[str, ...]:
     gpu = tuple(d for v in _gpu_vendors() for d in _GPU_BUILD_DIRS[v])
     rest = tuple(d for ds in _GPU_BUILD_DIRS.values() for d in ds if d not in gpu)
     return gpu + _CPU_BUILD_DIRS + rest
+
+
+class EngineWarning(UserWarning):
+    """A warning the engine printed during a successful run (a backend fallback, an ignored input key).
+
+    Theory:
+        The engine writes warnings to standard error; without this they would be lost when it succeeds.
+
+    Algorithm:
+        Issued by :func:`run_engine` for each line found by :func:`engine_warnings`.
+
+    Invariants:
+        - Only for runs that succeeded; a failed run raises :class:`EngineError` instead.
+
+    SIESTA/AE Mapping:
+        SIESTA's ``WARNING`` lines in the output file.
+    """
+
+
+def engine_warnings(stderr: str) -> list[str]:
+    """The warning lines of the engine's standard error, without the ``siesta_kokkos: warning:`` prefix.
+
+    Theory:
+        Engine warnings (backend fallbacks, ignored ``case.json`` keys) are single lines containing
+        ``warning:`` in any case.
+
+    Algorithm:
+        Keeps the lines containing ``warning:`` and strips everything up to and including it.
+
+    Parameters:
+        stderr: The engine's standard error.
+
+    Returns:
+        The warning texts, in order.
+
+    Invariants:
+        - Lines without ``warning:`` (progress, errors) are ignored.
+
+    SIESTA/AE Mapping:
+        Collecting SIESTA's ``WARNING`` lines.
+    """
+    out = []
+    for line in stderr.splitlines():
+        text = line.strip()
+        low = text.lower()
+        if "warning:" not in low:
+            continue
+        out.append(text[low.index("warning:") + len("warning:"):].strip())
+    return out
 
 
 class EngineError(RuntimeError):
@@ -129,6 +179,8 @@ def run_engine(args: list[str], *, threads: int | None = None) -> dict[str, Any]
 
     Invariants:
         - Raises :class:`EngineError` on a non-zero exit status.
+        - On success, each engine warning on standard error is issued as an :class:`EngineWarning` and listed
+          in ``result["engine_warnings"]`` (review S-4).
 
     SIESTA/AE Mapping:
         ``siesta < input.fdf > output``.
@@ -144,6 +196,11 @@ def run_engine(args: list[str], *, threads: int | None = None) -> dict[str, Any]
     if start < 0:
         raise EngineError(f"no JSON output from siesta_kokkos_run {' '.join(args)}")
     result: dict[str, Any] = json.loads(text[start:])
+    found = engine_warnings(proc.stderr)
+    if found:
+        result["engine_warnings"] = found
+        for w in found:
+            warnings.warn(f"siesta_kokkos_run: {w}", EngineWarning, stacklevel=2)
     return result
 
 

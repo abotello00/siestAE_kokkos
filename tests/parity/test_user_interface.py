@@ -482,3 +482,53 @@ def test_unconverged_run_does_not_replace_exports(tmp_path: Path) -> None:
         res = inp.calculation.run(bands=inp.band_path, tight_binding=tb, threads=2, provisional_exports=True)
     assert res.bands is not None and res.exports_provisional and not res.exports_skipped
     assert not tb.exists() and Path(res.raw["tight_binding_output"]) == tb.with_name("si_tb.json.provisional")
+
+
+def test_engine_warnings_forwarded_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A successful engine run that prints a warning raises an ``EngineWarning`` and keeps the text (S-4)."""
+    from siesta_kokkos import runner
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[], returncode=0, stdout='{"outcome": "converged"}\n',
+            stderr='siesta_kokkos: warning: eigen_backend "device" requested, but this build has no device '
+                   'eigensolver (CUDA with cuSOLVER); using LAPACK\nWarning: unknown case.json config key(s) '
+                   'ignored: foo\nsome progress line\n')
+
+    monkeypatch.setattr(runner, "find_engine", lambda: Path("/bin/true"))
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    with pytest.warns(sk.EngineWarning) as rec:
+        out = runner.run_engine(["--run-scf", "case.json"])
+    assert len(rec) == 2 and "using LAPACK" in str(rec[0].message)
+    assert out["engine_warnings"] == [
+        'eigen_backend "device" requested, but this build has no device eigensolver (CUDA with cuSOLVER); '
+        "using LAPACK", "unknown case.json config key(s) ignored: foo"]
+
+
+@needs_engine
+def test_backends_reported_and_device_fallback_visible(tmp_path: Path) -> None:
+    """Every run reports requested and actual backends; a CPU build's device fallback reaches the CLI (S-4)."""
+    import contextlib
+    import io
+
+    from siesta_kokkos.cli import main
+
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    res = calc.run(threads=2, bands=sk.BandPath.from_labels("fcc", "G-X", n_points=4))
+    b = res.backends
+    assert {"hartree", "grid", "eigen", "bands_eigen", "concurrency", "execution_space"} <= set(b)
+    assert b["eigen"]["requested"] == "auto" and b["bands_eigen"]["requested"] == "auto"
+    if res.raw["backends"]["device_memory_space"] not in ("Host", "HostSpace"):
+        pytest.skip("device build: the fallback warning is checked on CPU builds")
+    assert not any(b[k]["on_device"] for k in ("hartree", "grid", "eigen", "bands_eigen"))
+    fdf = tmp_path / "si.fdf"
+    fdf.write_text(SI_FDF.replace("MeshCutof 300 Ry\n", "") + "SK.EigenBackend device\n", encoding="utf-8")
+    err = io.StringIO()
+    out = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        assert main([str(fdf), "--threads", "2", "--out-dir", str(tmp_path)]) == 0
+    assert "WARNING: engine: eigen_backend" in err.getvalue()
+    assert "WARNING: engine: eigen_backend" in out.getvalue() and "Backends: hartree host" in out.getvalue()
+    with pytest.warns(sk.EngineWarning, match="using LAPACK"):
+        dev = calc.with_settings(eigen_backend="device").run(threads=2)
+    assert dev.backends["eigen"] == {"requested": "device", "on_device": False}
