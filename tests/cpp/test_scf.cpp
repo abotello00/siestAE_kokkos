@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using namespace siesta_kokkos::core;
@@ -449,7 +450,9 @@ TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solv
         base.prepare(si, basis, pat, st_res.overlap, kg);
         const auto ev0 = base.eigenvalues(*h, nspin);
         const auto sol0 = base.solve(*h, nspin, n_el, 300.0);
-        for (const auto& [par, dev] : {std::pair{true, false}, {false, true}, {true, true}}) {
+        const std::vector<std::pair<bool, bool>> variants = {
+            {true, false}, {false, true}, {true, true}};
+        for (const auto& [par, dev] : variants) {
             LapackEigenSolver v;
             v.set_backend(dev ? EigenBackend::Device : EigenBackend::Host);
             v.set_parallel_k(par);
