@@ -193,6 +193,18 @@ void add_uniform_spline_build_adj(int m, double dr, std::vector<double>& bar_y,
 
 } // namespace
 
+bool hartree_uses_device_kernels(const core::SCFConfig& config) {
+    switch (config.hartree_backend) {
+    case core::HartreeBackend::Host:
+        return false;
+    case core::HartreeBackend::Device:
+        return true;
+    case core::HartreeBackend::Auto:
+        break;
+    }
+    return core::kHasDeviceExecution;
+}
+
 EwaldResult eval_point_ewald(const core::Structure& structure, const std::vector<double>& charges,
                              double eta) {
     structure.validate();
@@ -742,19 +754,6 @@ const std::vector<double>& cached_lebedev_ylm(int n_ang, int l_hart) {
         }
     }
     return cache.emplace(key, std::move(y_lm)).first->second;
-}
-
-/// Whether the Hartree point loops run on the default (device) execution space.
-bool hartree_on_device(const core::SCFConfig& config) {
-    switch (config.hartree_backend) {
-    case core::HartreeBackend::Host:
-        return false;
-    case core::HartreeBackend::Device:
-        return true;
-    case core::HartreeBackend::Auto:
-        break;
-    }
-    return !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible;
 }
 
 std::vector<FlatSplineAdjoint> alloc_flat_adj(int n_atoms, int n_lm, const grid::BeckeGrid& grid) {
@@ -1625,7 +1624,7 @@ MultipoleHartreeEngine::evaluate(const core::Structure& structure, const grid::B
     //    and optionally accumulate Step 3-4 transpose adjoints for delta_vh_sym_grid.
     //    Host: per-chunk accumulators (thread-count independent order). Device: one point per
     //    thread with atomic adjoint accumulation (multipole_device.cpp).
-    const bool on_device = hartree_on_device(config);
+    const bool on_device = hartree_uses_device_kernels(config);
     std::vector<FlatSplineAdjoint> adj_acc;
     const std::int64_t n_chunks = point_chunk_count(grid.n_points);
     std::vector<std::vector<FlatSplineAdjoint>> chunk_adjs;
@@ -2222,7 +2221,7 @@ MultipoleHartreeForceData MultipoleHartreeEngine::evaluate_with_forces(
 
     // Device backend (multipole_device.cpp): same point loop with pair-geometry forces, virial
     // and owner-resolved reciprocal sums; the reciprocal force/stress G loop stays on the host.
-    const bool on_device = hartree_on_device(config);
+    const bool on_device = hartree_uses_device_kernels(config);
     detail::DevicePointProblem dprob;
     dprob.coords = &grid.coords;
     dprob.weights = &grid.weights;

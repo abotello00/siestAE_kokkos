@@ -129,6 +129,12 @@ struct SCFProfileTimings {
     double forces_weights_s = 0.0;            ///< Partition-weight derivatives and dispersion (s).
     /// Total end-to-end wall time of \c SCFDriver::run_with_species() in seconds.
     double total_s = 0.0;
+    /// Species generation in \c SCFDriver::run (before the driver clock, not in \c total_s; zero
+    /// for \c run_with_species) (review T-2).
+    double species_s = 0.0;
+    /// Geometry-independent part of \c neighbor_two_center_s: shell Hankel transforms, pair
+    /// splines, one-centre integrals (review T-2).
+    double two_center_setup_s = 0.0;
     /// Cross-space Device-to-Host copies recorded inside SCF loop (`-1` when audit disabled).
     std::int64_t scf_device_to_host_copies = -1;
     /// Total Kokkos \c deep_copy calls recorded inside SCF loop (`-1` when audit disabled).
@@ -141,13 +147,19 @@ struct SCFProfileTimings {
     int grid_stream_num_chunks = 0;
     /// Total orbital + gradient buffer footprint in bytes.
     std::size_t grid_total_orbital_bytes = 0;
-    /// Whether the grid density and potential matrix ran on the device (a device orbital copy was
-    /// built).
+    /// Whether the grid density and potential matrix ran on an accelerator: the device grid
+    /// kernels were used and the build has a device execution space (T-1).
     bool grid_on_device = false;
+    /// Whether the device grid kernels and their flattened orbital cache were used, on whichever
+    /// execution space (host threads on CPU builds, used for parity tests).
+    bool grid_device_kernels = false;
     /// Whether the dense eigen-decompositions ran on the device (cuSOLVER).
     bool eigen_on_device = false;
-    /// Whether the Hartree point loops ran on a device execution space (not host-accessible).
+    /// Whether the Hartree point loops ran on an accelerator (device implementation on a build
+    /// with a device execution space, T-1).
     bool hartree_on_device = false;
+    /// Whether the device Hartree implementation was used, on whichever execution space.
+    bool hartree_device_kernels = false;
 };
 
 /**

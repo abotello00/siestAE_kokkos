@@ -70,7 +70,7 @@ template <class T> void download(const Kokkos::View<T*, Mem>& d, std::vector<T>&
 
 int team_size_for(int max_batch) {
     // One thread per point on GPUs; one thread per team on host back-ends.
-    if (Kokkos::SpaceAccessibility<Kokkos::HostSpace, Mem>::accessible) {
+    if constexpr (!core::kHasDeviceExecution) {
         return 1;
     }
     return std::clamp(max_batch, kTile, 256);

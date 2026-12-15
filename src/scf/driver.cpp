@@ -176,6 +176,9 @@ SCFRunResult SCFDriver::run(const core::Structure& structure, const core::SCFCon
         }
     }
 
+    // Species generation (radial solves, basis tables) runs before the driver clock; timed
+    // separately as profile.species_s (review T-2).
+    const auto t_species = std::chrono::steady_clock::now();
     species::AllElectronSpeciesGenerator sp_gen(options.basis_options);
     std::vector<core::SpeciesData> species(static_cast<std::size_t>(n_sp));
     for (int isp = 0; isp < n_sp; ++isp) {
@@ -206,8 +209,12 @@ SCFRunResult SCFDriver::run(const core::Structure& structure, const core::SCFCon
         species::select_frozen_core_electrons(
             species[static_cast<std::size_t>(it - structure.species_labels.begin())], n_core);
     }
+    const double species_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_species).count();
 
-    return run_with_species(structure, species, config, options);
+    SCFRunResult res = run_with_species(structure, species, config, options);
+    res.profile.species_s = species_s;
+    return res;
 }
 
 SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
@@ -294,6 +301,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
                          tc_engine, structure, basis, pattern, nullptr, nullptr, tc_derivs)
                    : tc_engine.evaluate_matrices(structure, basis, pattern, tc_derivs);
     prof.neighbor_two_center_s += elapsed_s(t0);
+    prof.two_center_setup_s = tc_engine.last_setup_seconds();
 
     t0 = Clock::now();
     grid::BeckeGridGenerator grid_gen(options.n_rad_override, options.n_ang_override);
@@ -310,10 +318,11 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     // the grid on the host, so the device orbital copy is not built for them (R-U3).
     const bool device_grid_capable =
         (eff_cfg.nspin == 1 || eff_cfg.nspin == 2) && !xc::is_mgga_functional(eff_cfg);
+    // Auto selects the device kernels only on builds with an accelerator; Device selects them on
+    // every build (on CPU builds they run on host threads, which the parity tests use; T-1).
     const bool grid_device_requested =
         eff_cfg.grid_backend == core::GridBackend::Device ||
-        (eff_cfg.grid_backend == core::GridBackend::Auto &&
-         !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible);
+        (eff_cfg.grid_backend == core::GridBackend::Auto && core::kHasDeviceExecution);
     const bool grid_on_device = grid_device_requested && device_grid_capable;
     const grid::GridEvalContext grid_ctx = grid::build_grid_eval_context(
         structure, species, basis, pattern, grid,
@@ -326,8 +335,15 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     prof.grid_use_pinned_streaming = grid_ctx.use_pinned_streaming;
     prof.grid_stream_num_chunks = grid_ctx.stream_num_chunks;
     prof.grid_total_orbital_bytes = grid_ctx.total_orbital_bytes;
-    prof.grid_on_device = grid_ctx.device != nullptr;
-    if (eff_cfg.grid_backend == core::GridBackend::Device && !prof.grid_on_device) {
+    prof.grid_device_kernels = grid_ctx.device != nullptr;
+    prof.grid_on_device = prof.grid_device_kernels && core::kHasDeviceExecution;
+    if (eff_cfg.grid_backend == core::GridBackend::Device && !core::kHasDeviceExecution) {
+        std::cerr << "siesta_kokkos: warning: grid_backend \"device\" requested, but this build "
+                     "has no device execution space; the grid "
+                  << (prof.grid_device_kernels ? "device kernels run on host threads"
+                                               : "density and potential matrix run on the host")
+                  << "\n";
+    } else if (eff_cfg.grid_backend == core::GridBackend::Device && !prof.grid_on_device) {
         std::cerr << "siesta_kokkos: warning: grid_backend \"device\" requested, but the grid "
                      "density and potential matrix run on the host ("
                   << (!device_grid_capable
@@ -430,15 +446,15 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
 
     prof.free_atom_zora_s += elapsed_s(t0);
 
-    // Hartree point loops: the default execution space unless "host" was asked for; on CPU builds
-    // that space is the host (S-4: report and warn, as for the grid and eigensolver backends).
-    constexpr bool kHasDeviceSpace =
-        !Kokkos::SpaceAccessibility<Kokkos::HostSpace, core::DeviceMemSpace>::accessible;
-    prof.hartree_on_device =
-        kHasDeviceSpace && eff_cfg.hartree_backend != core::HartreeBackend::Host;
-    if (eff_cfg.hartree_backend == core::HartreeBackend::Device && !kHasDeviceSpace) {
+    // Hartree point loops: the device implementation for "device", and for "auto" on builds with an
+    // accelerator; on CPU builds it runs on host threads (S-4, T-1: report and warn, as for the
+    // grid and eigensolver backends).
+    prof.hartree_device_kernels = hartree::hartree_uses_device_kernels(eff_cfg);
+    prof.hartree_on_device = prof.hartree_device_kernels && core::kHasDeviceExecution;
+    if (eff_cfg.hartree_backend == core::HartreeBackend::Device && !core::kHasDeviceExecution) {
         std::cerr << "siesta_kokkos: warning: hartree_backend \"device\" requested, but this build "
-                     "has no device execution space; the Hartree terms run on the host\n";
+                     "has no device execution space; the device Hartree kernels run on host "
+                     "threads\n";
     }
 
     t0 = Clock::now();

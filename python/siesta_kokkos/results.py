@@ -211,7 +211,8 @@ class Results:
           which.
         - ``bands`` is ``None`` and ``exports_skipped`` names it when the SCF did not converge and provisional
           exports were not requested; ``exports_provisional`` marks exports from an unconverged run.
-        - ``timings["total"]`` is the SCF driver alone; ``timings["bands"]``, ``["tight_binding"]`` and
+        - ``timings["total"]`` is the SCF driver alone; ``timings["species"]`` (basis generation) comes
+          before it, ``timings["bands"]``, ``["tight_binding"]`` and
           ``["engine"]`` (the engine process up to its output) come after it, and
           :meth:`~siesta_kokkos.Calculation.run` adds ``["elapsed"]`` (the whole call, seen from Python).
 
@@ -278,7 +279,7 @@ class Results:
         # "total" is the SCF driver (setup, SCF, forces); S-8 adds the stages after it and the whole engine run.
         self.timings: dict[str, float] = {"total": float(raw.get("total_time_s", 0.0))}
         for k, v in raw.get("timing", {}).items():
-            if k in ("bands_s", "tight_binding_s", "engine_s"):
+            if k in ("species_s", "bands_s", "tight_binding_s", "engine_s"):
                 self.timings[k[:-2]] = float(v)
         for k, v in raw.get("profile", {}).items():
             if isinstance(v, float) and k.endswith("_s"):

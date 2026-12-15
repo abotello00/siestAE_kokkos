@@ -423,6 +423,8 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
     return json{
         {"symmetry_s", p.symmetry_s},
         {"neighbor_two_center_s", p.neighbor_two_center_s},
+        {"two_center_setup_s", p.two_center_setup_s},
+        {"species_s", p.species_s},
         {"neighbor_pattern_s", p.neighbor_pattern_s},
         {"symmetry_group_s", p.symmetry_group_s},
         {"symmetry_engine_s", p.symmetry_engine_s},
@@ -464,8 +466,10 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
         {"grid_stream_num_chunks", p.grid_stream_num_chunks},
         {"grid_total_orbital_bytes", p.grid_total_orbital_bytes},
         {"grid_on_device", p.grid_on_device},
+        {"grid_device_kernels", p.grid_device_kernels},
         {"eigen_on_device", p.eigen_on_device},
         {"hartree_on_device", p.hartree_on_device},
+        {"hartree_device_kernels", p.hartree_device_kernels},
     };
 }
 
@@ -950,9 +954,15 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
                                   {"reason", (usable ? "SCF not converged: " : "SCF failed: ") +
                                                  out["outcome"].get<std::string>()}};
     }
-    // Requested and actual backend per stage, in every run (S-4).
+    // Requested and actual backend per stage, in every run (S-4). on_device means an accelerator
+    // ran the stage; device_kernels that the device implementation was used, which on CPU builds
+    // runs on host threads; execution_space is where the stage ran (T-1).
     const auto binfo = siesta_kokkos::core::query_backend_info();
     const auto& cfg = case_in.config;
+    const auto space = [&binfo](bool on_device) {
+        return on_device ? binfo.execution_space : binfo.host_execution_space;
+    };
+    const auto& prof = res.profile;
     out["backends"] = {
         {"execution_space", binfo.execution_space},
         {"device_memory_space", binfo.device_memory_space},
@@ -960,17 +970,25 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
         {"host_concurrency", binfo.host_concurrency},
         {"hartree",
          {{"requested", backend_name(cfg.hartree_backend)},
-          {"on_device", res.profile.hartree_on_device}}},
+          {"on_device", prof.hartree_on_device},
+          {"device_kernels", prof.hartree_device_kernels},
+          {"execution_space", space(prof.hartree_on_device)}}},
         {"grid",
          {{"requested", backend_name(cfg.grid_backend)},
-          {"on_device", res.profile.grid_on_device}}},
+          {"on_device", prof.grid_on_device},
+          {"device_kernels", prof.grid_device_kernels},
+          {"orbitals_cached", prof.grid_orbitals_cached},
+          {"execution_space", space(prof.grid_on_device)}}},
         {"eigen",
          {{"requested", backend_name(cfg.eigen_backend)},
-          {"on_device", res.profile.eigen_on_device}}},
+          {"on_device", prof.eigen_on_device},
+          {"solver", prof.eigen_on_device ? "cuSOLVER" : "LAPACK"}}},
     };
     if (out.contains("bands")) {
+        const bool b_dev = out["bands"]["eigen_on_device"].get<bool>();
         out["backends"]["bands_eigen"] = {{"requested", backend_name(cfg.eigen_backend)},
-                                          {"on_device", out["bands"]["eigen_on_device"]}};
+                                          {"on_device", b_dev},
+                                          {"solver", b_dev ? "cuSOLVER" : "LAPACK"}};
     }
     if (flags.profile_scf || flags.audit_transfers) {
         out["n_grid_batches"] = res.grid.batch_plan.n_batches;
@@ -984,6 +1002,7 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
     // S-8: driver time (total_time_s) excludes the exports; engine_s runs from process start
     // (Kokkos initialization, input) to here, before the JSON is written.
     out["timing"] = {{"driver_s", res.profile.total_s},
+                     {"species_s", res.profile.species_s}, // before the driver clock (T-2)
                      {"bands_s", bands_s},
                      {"tight_binding_s", tight_binding_s},
                      {"engine_s", seconds_since(kProcessStart)},

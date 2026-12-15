@@ -102,9 +102,14 @@ to 1e-16 in forces and stress.
 
 Where each stage actually ran is in ``Results.backends`` (``hartree``, ``grid``, ``eigen`` and, with bands,
 ``bands_eigen``: the requested value and ``on_device``; also the execution space and thread count) and on the
-report's ``Backends:`` line. When a requested device stage stays on the host the engine warns; the warning
-reaches Python as an :class:`~siesta_kokkos.runner.EngineWarning`, ``Results.engine_warnings`` and the CLI's
-standard error.
+report's ``Backends:`` line. ``on_device`` is true only when an accelerator ran the stage. ``hartree`` and ``grid``
+also give ``device_kernels`` (the device implementation was used) and ``execution_space`` (where it ran), and
+``grid`` gives ``orbitals_cached``: ``device`` on a CPU build runs the device kernels on host threads, reported
+as ``on_device: false, device_kernels: true`` and ``grid host (device kernels)`` on the report line; the eigen
+stages give ``solver`` (``LAPACK`` or ``cuSOLVER``). When a requested device stage stays on the host the engine
+warns; the warning reaches Python as an :class:`~siesta_kokkos.runner.EngineWarning`,
+``Results.engine_warnings`` and the CLI's standard error. Do not take timings of a CPU build with
+``device`` requested as GPU results.
 
 Measured on a Snellius H100 node, CUDA build, 18 Zen 4 host cores; Si-64, SZ, Gamma, **no symmetry**, 11 SCF
 iterations, one single point with forces and stress (``docs/design/bench_hartree_device.py``, D-028, D-029,

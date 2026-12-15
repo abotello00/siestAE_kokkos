@@ -167,6 +167,17 @@ struct MultipoleSymmetryMap {
 };
 
 /**
+ * @brief Whether the Hartree point loops use the device implementation (review T-1).
+ *
+ * \c Device always; \c Auto only on builds with an accelerator (\c core::kHasDeviceExecution);
+ * \c Host never. On CPU builds the device implementation runs on host threads.
+ *
+ * @param config SCF configuration (\c hartree_backend).
+ * @return Whether the device Hartree kernels are selected.
+ */
+[[nodiscard]] bool hartree_uses_device_kernels(const core::SCFConfig& config);
+
+/**
  * @brief Compute 3D periodic point-charge Ewald energy, analytical forces, and virial stress.
  *
  * @par Theory

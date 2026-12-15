@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <stdexcept>
@@ -536,6 +537,7 @@ TwoCenterDerivativeResult TwoCenterEngine::evaluate_matrices(const core::Structu
     pattern.validate();
 
     static const RealGauntTable gaunt;
+    const auto t_setup = std::chrono::steady_clock::now();
     std::vector<double> k_pts;
     build_stretched_k_grid(k_max_, n_k_, k_pts);
 
@@ -639,6 +641,8 @@ TwoCenterDerivativeResult TwoCenterEngine::evaluate_matrices(const core::Structu
             t_onsite[static_cast<std::size_t>(s2 * n_sh + s1)] = t;
         });
     Kokkos::fence();
+    last_setup_s_ =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_setup).count();
 
     TwoCenterDerivativeResult out;
     const auto nnz = static_cast<std::size_t>(pattern.nnz);

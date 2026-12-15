@@ -534,11 +534,15 @@ TEST_CASE("Device grid cache only for runs the device kernels cover (R-U3)", "[s
     cfg.grid_backend = GridBackend::Device;
     cfg.max_scf_iter = 2;
 
+    // The device kernels (and their orbital cache) are used on every build when forced; only an
+    // accelerator build reports them as on the device (T-1).
     const auto gga = driver.run(h_atom, cfg, opts);
-    REQUIRE(gga.profile.grid_on_device);
+    REQUIRE(gga.profile.grid_device_kernels);
+    REQUIRE(gga.profile.grid_on_device == siesta_kokkos::core::kHasDeviceExecution);
 
     cfg.xc_functional = XCFunctional::MggaR2Scan;
     const auto mgga = driver.run(h_atom, cfg, opts);
+    REQUIRE_FALSE(mgga.profile.grid_device_kernels);
     REQUIRE_FALSE(mgga.profile.grid_on_device);
     REQUIRE(std::isfinite(mgga.observables.final_post_scf_free_e));
 }

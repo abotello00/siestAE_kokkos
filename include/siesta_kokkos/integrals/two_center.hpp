@@ -163,11 +163,16 @@ public:
                                                               const core::SparsePattern& pattern,
                                                               bool with_derivatives) const;
 
+    /// Seconds spent in the geometry-independent setup (Hankel transforms of the shells, pair
+    /// splines, one-centre integrals) by the last \c evaluate_matrices() call (review T-2).
+    [[nodiscard]] double last_setup_seconds() const noexcept { return last_setup_s_; }
+
 private:
     struct Impl;
     std::vector<core::SpeciesData> species_;
     double k_max_;
     int n_k_;
+    mutable double last_setup_s_ = 0.0;
 };
 
 } // namespace siesta_kokkos::integrals

@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <string>
+#include <type_traits>
 
 namespace siesta_kokkos::core {
 
@@ -41,6 +42,12 @@ using HostExecSpace = Kokkos::DefaultHostExecutionSpace;
 
 /// Primary Kokkos device memory space.
 using DeviceMemSpace = ExecSpace::memory_space;
+
+/// Whether the default execution space is an accelerator (it differs from the host execution
+/// space). The one definition of "runs on a device" for every stage (review T-1): memory
+/// accessibility is not used, since builds whose device memory the host can read (UVM, APUs) still
+/// execute on the accelerator, and CPU builds run the device kernels on host threads.
+inline constexpr bool kHasDeviceExecution = !std::is_same_v<ExecSpace, HostExecSpace>;
 
 /// Primary Kokkos host memory space.
 using HostMemSpace = Kokkos::HostSpace;

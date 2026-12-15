@@ -209,6 +209,28 @@ that commit set `soc_core_j_half = false` in the C++ symmetry-parity test but no
 this case's 16 -> 24 iterations; 13 -> 16 came between 1997bb5 and 06c2d3c (ded3800, no k/-k folding for spinors
 without symmetry, expected).
 
+## T. Third review (2026-12-15, `../skk_eval2/followup/README.md`)
+
+Review of `0ba4fd0` against `974c6a7`: the S items re-checked (all hold), two reporting findings, two CPU
+prototypes (parallel overlap preparation, grouped reciprocal W_G kernel) and four GPU priorities. Prefixed `T-`.
+Every cited location was read; the review's measurements were not repeated unless stated.
+
+| # | Finding (review) | Verification | Status |
+|---|---|---|---|
+| T-1 | CPU OpenMP run with all stages `device` reports grid `on_device` (only Hartree and eigen warn) | **Confirmed**: `driver.cpp` sets `grid_on_device` from the device cache existing; on CPU builds the device grid kernels run on the host (one thread per team). Hartree `device` also runs the device implementation on the host, reported as host. "Has a device" is memory accessibility in four places, which is wrong for builds whose device memory the host can read (UVM, APUs) | **fixed**: one definition, `core::kHasDeviceExecution` (default execution space differs from the host one), for Hartree auto, grid auto, grid team size and reporting. Profile and `backends` separate `on_device` (an accelerator ran it) from `device_kernels` (device implementation used, on host threads in CPU builds) for Hartree and grid, plus per-stage `execution_space`, grid `orbitals_cached`, eigen `solver`; warning for a forced device grid on CPU builds; report line `grid host (device kernels)`. C++ test keeps the CPU device-kernel path (`grid_device_kernels`); CLI test for forced grid+Hartree and auto on CPU (same energy to 1e-6 eV) |
+| T-2 | Species generation not timed; two-centre setup partly reusable across lattice sweeps | **Confirmed**: `SCFDriver::run` builds species before the driver clock starts; shell transforms and pair splines (`two_center.cpp`) depend only on the radial tables | **timed**: `timing.species_s` (engine JSON, `Results.timings["species"]`, report `Time (s): species ...`), `profile.two_center_setup_s` (geometry-independent part of `neighbor_two_center_s`). Release, Mac, 4 threads, two runs each: Si DZP example species 0.60-0.63 s, driver 6.7-7.3 s, two-centre 1.0-1.3 s of which setup 0.97-1.28 s (97 %); Fe bcc example species 0.86-1.56 s, driver 8.5-9.0 s, two-centre setup 1.42-1.55 of 1.44-1.58 s. Reuse would save ~20 % per lattice point, but every Python run (also `run_many`) is a separate engine process, so it needs a multi-geometry engine mode or an on-disk cache keyed by the radial tables and k grid: **deferred** (design item, not a defect) |
+| T-3 | Overlap preparation sequential over k-points (prototype: band stage -48 % on 4 threads) | **Confirmed**: each k-point writes only its own `PreparedK` | open |
+| T-4 | Every band chunk re-runs the invariant setup (copies of basis, pattern, overlap; translation map) | **Confirmed** (`compute_band_eigenvalues` calls `prepare` per chunk) | open |
+| T-5 | Frozen-core solves dispatched (LAPACK threads, cuSOLVER) on the unreduced dimension | **Confirmed** (`diagonalize`: `dim` is `n` or `2n` also when the valence problem is smaller) | open |
+| T-6 | cuSOLVER wrapper allocates matrix, eigenvalues, info and workspace on every call; no breakdown of the generalized problem on GPU | **Confirmed** (`dense_eigen_device.cpp`) | open |
+| T-7 | W_G adjoint kernel evaluates sin/cos per point and G (prototype: grouped G, W_G -51 % on host OpenMP) | **Confirmed**; GPU benefit unknown (registers, spills) | open |
+| T-8 | Device grid cache staging doubles host peak memory; conditional upload copies the full gradient | **Confirmed**: flattened `phi`/`grad` while all batches live; `has_grad ? grad_pot : vector(1)` is a prvalue copy | open |
+| T-9 | Reciprocal W_G partials unbounded: 16 B x blocks x nG (SCF), 64 B x blocks x nG (forces) | **Confirmed**: SCF blocks fixed at 256 points; force blocks split at owner changes beyond the intended cap | open |
+| T-10 | Host-side forces/grid setup in GPU jobs (SSF weights, Becke) to remeasure; force-kernel stress via 9 global atomics per point | **Confirmed** (`multipole_device.cpp` atomics) | open |
+
+**Plan.** Phase A (reporting): T-1, T-2. Phase B (CPU): T-3 with thread scaling on Snellius genoa, T-4, T-5.
+Phase C (GPU, short H100/A100 jobs): T-6, T-8, T-9, then T-7 and T-10 as measured trials (kept only if they win).
+
 ## Plan
 
 **Phase 1 - correctness (1-2 sessions)**

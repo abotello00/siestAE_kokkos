@@ -177,13 +177,18 @@ def format_report(calc: Calculation, res: Results, *, system_name: str = "", unu
     w("")
     if res.backends:
         b = res.backends
-        stages = ", ".join(f"{k} {'device' if b[k].get('on_device') else 'host'}"
-                           for k in ("hartree", "grid", "eigen", "bands_eigen") if k in b)
+        def stage(k: str) -> str:
+            # T-1: device kernels on a CPU build run on host threads; say so rather than "device".
+            where = "device" if b[k].get("on_device") else "host"
+            return f"{k} {where}" + (" (device kernels)" if b[k].get("device_kernels") and where == "host" else "")
+
+        stages = ", ".join(stage(k) for k in ("hartree", "grid", "eigen", "bands_eigen") if k in b)
         threads = b.get("host_concurrency", b.get("concurrency", "?"))  # older JSON: concurrency only
         w(f"Backends: {stages} ({b.get('execution_space', '?')}, {threads} host threads)")
     # S-8: the driver time leaves out bands, exports and process start-up; show each part.
     t = res.timings
-    parts = [f"SCF driver {t['total']:.2f}"]
+    parts = [f"species {t['species']:.2f}"] if t.get("species", 0.0) > 0.0 else []  # T-2
+    parts += [f"SCF driver {t['total']:.2f}"]
     parts += [f"{name} {t[k]:.2f}" for k, name in (("bands", "bands"), ("tight_binding", "tight binding"))
               if t.get(k, 0.0) > 0.0]
     parts += [f"{name} {t[k]:.2f}" for k, name in (("engine", "engine process"), ("elapsed", "elapsed"))

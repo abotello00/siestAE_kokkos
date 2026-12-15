@@ -531,7 +531,30 @@ def test_backends_reported_and_device_fallback_visible(tmp_path: Path) -> None:
     assert "WARNING: engine: eigen_backend" in out.getvalue() and "Backends: hartree host" in out.getvalue()
     with pytest.warns(sk.EngineWarning, match="using LAPACK"):
         dev = calc.with_settings(eigen_backend="device").run(threads=2)
-    assert dev.backends["eigen"] == {"requested": "device", "on_device": False}
+    assert dev.backends["eigen"] == {"requested": "device", "on_device": False, "solver": "LAPACK"}
+
+
+@needs_engine
+def test_forced_device_grid_on_cpu_reported_as_host(tmp_path: Path) -> None:
+    """A forced device grid on a CPU build runs the device kernels on host threads: on_device false,
+    device_kernels true, a warning; auto uses the host kernels (T-1)."""
+    calc = sk.read_fdf_text(SI_FDF).calculation
+    auto = calc.run(threads=2)
+    if auto.raw["backends"]["device_memory_space"] not in ("Host", "HostSpace"):
+        pytest.skip("device build: CPU reporting is checked on CPU builds")
+    g = auto.backends["grid"]
+    assert g["requested"] == "auto" and not g["on_device"] and not g["device_kernels"]
+    assert g["execution_space"] == auto.backends["execution_space"]
+    with pytest.warns(sk.EngineWarning, match="device kernels run on host threads") as rec:
+        forced = calc.with_settings(grid_backend="device", hartree_backend="device").run(threads=2)
+    assert any("hartree_backend" in str(w.message) for w in rec)
+    for k in ("grid", "hartree"):
+        b = forced.backends[k]
+        assert b["requested"] == "device" and not b["on_device"] and b["device_kernels"], (k, b)
+    assert forced.backends["grid"]["orbitals_cached"]
+    assert forced.free_energy_ev == pytest.approx(auto.free_energy_ev, abs=1e-6)
+    from siesta_kokkos.report import format_report
+    assert "grid host (device kernels)" in format_report(calc, forced)
 
 
 @needs_engine
@@ -542,13 +565,14 @@ def test_time_split_driver_bands_engine_elapsed() -> None:
     calc = sk.read_fdf_text(SI_FDF).calculation
     res = calc.run(threads=2, bands=sk.BandPath.from_labels("fcc", "G-X-W", n_points=40))
     t = res.timings
-    assert {"total", "bands", "engine", "elapsed"} <= set(t) and "tight_binding" in t
+    assert {"total", "species", "bands", "engine", "elapsed"} <= set(t) and "tight_binding" in t
+    assert 0.0 < t["species"] and t["species"] + t["total"] + t["bands"] <= t["engine"]  # T-2
     assert t["bands"] > 0.0 and t["tight_binding"] == 0.0
     assert t["engine"] >= t["total"] + t["bands"]
     assert t["elapsed"] >= t["engine"]
     assert res.raw["timing"]["threads"] == res.backends["host_concurrency"]  # host threads, also on GPU builds
     text = format_report(calc, res)
-    assert "Time (s): SCF driver" in text and ", bands " in text and "elapsed" in text
+    assert "Time (s): species " in text and ", SCF driver " in text and ", bands " in text and "elapsed" in text
     assert "Wall time" not in text
 
 
