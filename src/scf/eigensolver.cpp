@@ -864,14 +864,37 @@ void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
 
         if (device_fac) {
             pk.use_cholesky = true;
+            int info = 0;
             if (pk.is_real_k) {
                 assemble_bloch_real(n, pattern_, s_sparse_.data(), edge_shift_,
                                     bloch_phases(pk.k_frac, shifts_), pk.s_real);
+                if (estimate_rcond_) {
+                    // Host Cholesky for the conditioning diagnostic only (not kept).
+                    std::vector<double> l = pk.s_real;
+                    info = Dense<double>::potrf(n, l.data());
+                    if (info == 0) {
+                        pk.s_rcond = Dense<double>::rcond(n, pk.s_real.data(), l.data());
+                    }
+                }
             } else {
                 assemble_bloch_cplx(n, pattern_, s_sparse_.data(), edge_shift_,
                                     bloch_phases(pk.k_frac, shifts_), pk.s_cplx);
+                if (estimate_rcond_) {
+                    std::vector<std::complex<double>> l = pk.s_cplx;
+                    info = Dense<std::complex<double>>::potrf(n, l.data());
+                    if (info == 0) {
+                        pk.s_rcond =
+                            Dense<std::complex<double>>::rcond(n, pk.s_cplx.data(), l.data());
+                    }
+                }
             }
-            return;
+            if (info == 0) {
+                return;
+            }
+            // Not positive definite: this k-point takes the host path (Lowdin fallback).
+            pk.device_factor = false;
+            pk.s_real.clear();
+            pk.s_cplx.clear();
         }
 
         if (frozen) {
@@ -1102,17 +1125,21 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
     const bool device_eig = uses_device_eigen(solve_dim);
     const std::size_t n_jobs = static_cast<std::size_t>(n_blk) * nk;
     const int lapack_threads = lapack_threads_for(solve_dim);
-    if (is_nc && std::any_of(prepared_.begin(), prepared_.end(),
-                             [](const PreparedKOverlap& pk) { return pk.device_factor; })) {
-        throw std::logic_error("Device-factor mode covers collinear runs only.");
-    }
     // set_parallel_k: per-thread scratch (~2 dim x dim complex) within 2 GiB.
     const auto host_threads = static_cast<std::size_t>(core::HostExecSpace::concurrency());
     const bool kpar_fits = parallel_k_ && host_threads * 32 * dimu * dimu <= (std::size_t{2} << 30);
     // Host worker threads around serialized device solves (set_parallel_k): one host thread's
     // assembly and reduction overlap another's GPU eigensolve. std::thread, not a Kokkos host
     // region: the device calls fence Kokkos, which must not run inside a host parallel region.
-    const bool device_overlap = kpar_fits && device_eig && n_jobs > 1;
+    // Only where the per-job host work is light (device-factor jobs: assembly only) or there are
+    // enough jobs for single-threaded host reductions to beat threaded ones (H100, Si-64 DZP with
+    // 8 SCF k-points: worker-thread reductions 4.9 s against 4.1 s threaded).
+    const bool all_device_factor =
+        !is_nc && std::all_of(prepared_.begin(), prepared_.end(),
+                              [](const PreparedKOverlap& pk) { return pk.device_factor; });
+    const bool device_overlap =
+        kpar_fits && device_eig && n_jobs > 1 &&
+        (all_device_factor || n_jobs >= static_cast<std::size_t>(lapack_threads));
     const bool parallel_jobs =
         n_jobs > 1 && !device_eig &&
         (lapack_threads == 1 || (kpar_fits && n_jobs >= static_cast<std::size_t>(lapack_threads)));
@@ -1241,7 +1268,25 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
             std::vector<std::complex<double>> low_c;
             const std::complex<double>* chol_ptr = nullptr;
             const std::complex<double>* low_ptr = nullptr;
-            if (pk.is_real_k) {
+            if (pk.device_factor) {
+                // Device-factor preparation (dense S(k) only): the spinor problem keeps the host
+                // Cholesky route, with the factor of S(k) computed here.
+                chol_c = pk.is_real_k
+                             ? std::vector<std::complex<double>>(pk.s_real.begin(), pk.s_real.end())
+                             : pk.s_cplx;
+                int info = 0;
+                zpotrf_("L", &n, reinterpret_cast<double*>(chol_c.data()), &n, &info);
+                if (info != 0) {
+                    throw OverlapFactorError("Cholesky factor of S(k) failed (info " +
+                                             std::to_string(info) + ")");
+                }
+                for (int j = 0; j < n; ++j) {
+                    for (int i = 0; i < j; ++i) {
+                        chol_c[static_cast<std::size_t>(i + j * n)] = 0.0;
+                    }
+                }
+                chol_ptr = chol_c.data();
+            } else if (pk.is_real_k) {
                 if (pk.use_cholesky) {
                     chol_c.resize(nu * nu);
                     for (std::size_t k = 0; k < nu * nu; ++k) {

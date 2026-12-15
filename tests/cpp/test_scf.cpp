@@ -467,8 +467,14 @@ TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solv
         }
         return d;
     };
-    for (const auto* h : {&h1, &h2}) {
-        const int nspin = h == &h1 ? 1 : 2;
+    std::vector<double> h4(6 * nnz, 0.0); // non-collinear: uu, dd, real up-down coupling
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h4[i] = h1[i];
+        h4[nnz + i] = h1[i] + 0.01 * st_res.overlap[i];
+        h4[2 * nnz + i] = 0.05 * st_res.overlap[i];
+    }
+    for (const auto* h : {&h1, &h2, &h4}) {
+        const int nspin = h == &h1 ? 1 : (h == &h2 ? 2 : 4);
         LapackEigenSolver base;
         base.set_backend(EigenBackend::Host);
         base.set_parallel_k(false);
@@ -486,6 +492,8 @@ TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solv
             v.prepare(si, basis, pat, st_res.overlap, kg);
             REQUIRE(v.prepared_overlaps()[2].device_factor ==
                     (dev && query_backend_info().has_cusolver));
+            // The device-factor preparation still estimates the conditioning on the host.
+            REQUIRE(v.min_overlap_rcond() == Catch::Approx(base.min_overlap_rcond()).epsilon(1e-6));
             REQUIRE(max_diff(v.eigenvalues(*h, nspin), ev0) <= 1.0e-9);
             const auto sol = v.solve(*h, nspin, n_el, 300.0);
             REQUIRE(max_diff(sol.eigenvalues, sol0.eigenvalues) <= 1.0e-9);

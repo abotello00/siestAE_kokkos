@@ -707,6 +707,7 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
     if (is_nc) {
         solver.set_device_factor(false);
     }
+    solver.set_estimate_rcond(false); // not reported for bands; S(k) factored only on the device
     const auto eig_t0 = siesta_kokkos::scf::eigen_stage_times();
     const auto t_bands = std::chrono::steady_clock::now();
     double prepare_s = 0.0;

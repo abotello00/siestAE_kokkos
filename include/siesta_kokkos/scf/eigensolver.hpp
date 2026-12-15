@@ -378,7 +378,8 @@ public:
     /// and eigensolver on the GPU) instead of a host Cholesky factor and host triangular solves.
     /// Only for collinear runs without a frozen core on builds with cuSOLVER where the dense
     /// problems go to the device; otherwise ignored. A non-positive-definite S(k) throws
-    /// \c OverlapFactorError (redo on the host). Callers turn it off for non-collinear spin.
+    /// \c OverlapFactorError (redo on the host). Non-collinear solves keep the host Cholesky route
+    /// (factor computed per solve from the dense S(k)); the driver turns the mode off for them.
     void set_device_factor(bool on) noexcept { device_factor_ = on; }
 
     /// k-parallel host work for large problems (default from \c default_eigen_route(): on for
@@ -388,6 +389,12 @@ public:
     /// eigensolves run the per-(spin, k) host work (assembly, reduction) in host worker threads
     /// while other k-points use the GPU (device calls serialized).
     void set_parallel_k(bool on) noexcept { parallel_k_ = on; }
+
+    /// Whether device-factor preparation still estimates the conditioning of S(k) with a host
+    /// Cholesky factor that is not kept (default true: \c min_overlap_rcond() stays meaningful,
+    /// and a k-point whose S(k) is not positive definite takes the host path). Band stages, which
+    /// do not report it, turn it off.
+    void set_estimate_rcond(bool on) noexcept { estimate_rcond_ = on; }
 
     /// Current \c set_device_factor() and \c set_parallel_k() settings.
     [[nodiscard]] bool device_factor() const noexcept { return device_factor_; }
@@ -447,6 +454,7 @@ private:
     bool has_system_ = false; ///< Geometry, pattern and overlap set by prepare() (T-4).
     bool device_factor_ = default_eigen_route() == EigenRoute::Gpu ||
                           default_eigen_route() == EigenRoute::Both; ///< set_device_factor()
+    bool estimate_rcond_ = true;                                     ///< set_estimate_rcond()
     bool parallel_k_ = default_eigen_route() == EigenRoute::Cpu ||
                        default_eigen_route() == EigenRoute::Both; ///< set_parallel_k()
     core::Structure structure_;
