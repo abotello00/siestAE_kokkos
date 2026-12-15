@@ -461,13 +461,14 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     LapackEigenSolver eigensolver;
     eigensolver.set_backend(eff_cfg.eigen_backend);
     eigensolver.set_compute_edm(options.compute_forces_stress || options.keep_edm);
-    prof.eigen_on_device = eigensolver.uses_device_eigen(
-        (eff_cfg.nspin == 4 || eff_cfg.nspin == 8) ? 2 * basis.n_orb : basis.n_orb);
+    eigensolver.prepare(structure, basis, pattern, tc_der.overlap, kgrid);
+    // On the solved dimension: the valence one with a frozen core (T-5).
+    prof.eigen_on_device =
+        eigensolver.uses_device_eigen(eigensolver.solve_dimension(eff_cfg.nspin));
     if (eff_cfg.eigen_backend == core::EigenBackend::Device && !prof.eigen_on_device) {
         std::cerr << "siesta_kokkos: warning: eigen_backend \"device\" requested, but this build "
                      "has no device eigensolver (CUDA with cuSOLVER); using LAPACK\n";
     }
-    eigensolver.prepare(structure, basis, pattern, tc_der.overlap, kgrid);
     prof.eigensolver_prepare_s += elapsed_s(t0);
 
     auto symmetrize_populations = [&](EigenSolveResult& sres) {

@@ -325,6 +325,71 @@ TEST_CASE("Lowdin overlap fallback equals the Cholesky path (S-5)", "[scf][eigen
     }
 }
 
+TEST_CASE("Parallel overlap preparation and per-chunk prepare_kpoints are bitwise equal (T-3, "
+          "T-4, T-5)",
+          "[scf][eigensolver]") {
+    // prepare() over four k-points factors them in parallel (single-threaded LAPACK at this size);
+    // prepare_kpoints() with one k-point at a time runs sequentially on the stored system. Both
+    // must give the same factors bit for bit: Cholesky, Lowdin and frozen core.
+    const Structure si = make_si_crystal();
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::SZ});
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    BasisData basis = gen.build_basis(si, {sp_si});
+    const SparsePattern pat = build_neighbor_pattern(si, basis);
+    TwoCenterEngine tc({sp_si});
+    const auto st_res = tc.evaluate(si, basis, pat, cfg);
+
+    KPointGrid kg;
+    kg.k_frac = {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.5}, {0.17, 0.29, 0.41}, {0.25, -0.1, 0.33}};
+    kg.weights.assign(kg.k_frac.size(), 0.25);
+
+    LapackEigenSolver unprepared;
+    REQUIRE_THROWS_AS(unprepared.prepare_kpoints(kg), std::logic_error);
+
+    const auto same = [](const PreparedKOverlap& a, const PreparedKOverlap& b) {
+        return a.k_frac == b.k_frac && a.weight == b.weight && a.is_real_k == b.is_real_k &&
+               a.use_cholesky == b.use_cholesky && a.s_rcond == b.s_rcond &&
+               a.chol_real == b.chol_real && a.lowdin_real == b.lowdin_real &&
+               a.chol_cplx == b.chol_cplx && a.lowdin_cplx == b.lowdin_cplx &&
+               a.fc_sinv_real == b.fc_sinv_real && a.fc_z_real == b.fc_z_real &&
+               a.fc_sinv_cplx == b.fc_sinv_cplx && a.fc_z_cplx == b.fc_z_cplx;
+    };
+    const auto check = [&](const BasisData& b, bool lowdin) {
+        LapackEigenSolver all;
+        all.set_force_lowdin(lowdin);
+        all.prepare(si, b, pat, st_res.overlap, kg);
+        LapackEigenSolver one;
+        one.set_force_lowdin(lowdin);
+        KPointGrid k0;
+        k0.k_frac = {kg.k_frac[0]};
+        k0.weights = {kg.weights[0]};
+        one.prepare(si, b, pat, st_res.overlap, k0);
+        for (std::size_t ik = 0; ik < kg.k_frac.size(); ++ik) {
+            KPointGrid k1;
+            k1.k_frac = {kg.k_frac[ik]};
+            k1.weights = {kg.weights[ik]};
+            one.prepare_kpoints(k1);
+            REQUIRE(one.prepared_overlaps().size() == 1);
+            REQUIRE(same(one.prepared_overlaps()[0], all.prepared_overlaps()[ik]));
+        }
+        return all.solve_dimension(1);
+    };
+    REQUIRE(check(basis, false) == basis.n_orb);
+    REQUIRE(check(basis, true) == basis.n_orb);
+
+    // Frozen core: factors equal, and the solves are dispatched on the valence dimension (T-5).
+    basis.is_frozen_orb = basis.is_core_orb;
+    const auto n_core = std::count(basis.is_frozen_orb.begin(), basis.is_frozen_orb.end(), 1);
+    REQUIRE(n_core > 0);
+    REQUIRE(check(basis, false) == basis.n_orb - static_cast<int>(n_core));
+    LapackEigenSolver nc;
+    nc.prepare(si, basis, pat, st_res.overlap, kg);
+    REQUIRE(nc.solve_dimension(4) == 2 * (basis.n_orb - static_cast<int>(n_core)));
+}
+
 TEST_CASE("Energy-only SCF without derivatives or E is unchanged (S-6)", "[scf][driver]") {
     // Without forces the driver skips the two-centre derivatives and, with keep_edm off, the
     // energy-density matrix; the SCF trajectory must not change.

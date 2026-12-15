@@ -705,7 +705,11 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
         kg.k_frac.assign(k_frac.begin() + static_cast<std::ptrdiff_t>(k0),
                          k_frac.begin() + static_cast<std::ptrdiff_t>(k1));
         kg.weights.assign(k1 - k0, 1.0 / static_cast<double>(k_frac.size()));
-        solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
+        if (k0 == 0) {
+            solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
+        } else {
+            solver.prepare_kpoints(kg); // same geometry, pattern and overlap (T-4)
+        }
         const std::vector<double> ev = solver.eigenvalues(res.h_out, config.nspin);
         n_states = ev.size() / (n_blk * (k1 - k0));
         const std::size_t per = (k1 - k0) * n_states;
@@ -720,8 +724,7 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
         flat.insert(flat.end(), v.begin(), v.end());
     }
     bands["eigenvalues_ha"] = nest_eigenvalues(flat, n_blk, k_frac.size());
-    bands["eigen_on_device"] =
-        solver.uses_device_eigen(is_nc ? 2 * res.basis.n_orb : res.basis.n_orb);
+    bands["eigen_on_device"] = solver.uses_device_eigen(solver.solve_dimension(config.nspin));
     bands["chunk_kpoints"] = chunk;
     return bands;
 }

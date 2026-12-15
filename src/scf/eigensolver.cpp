@@ -747,14 +747,13 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
         throw std::invalid_argument("KPointGrid must be non-empty with matching weights.");
     }
 
+    is_prepared_ = false;
+    has_system_ = false;
     structure_ = structure;
     basis_ = basis;
     pattern_ = pattern;
     build_shift_table(pattern_, edge_shift_, shifts_);
     s_sparse_ = s_sparse;
-    tr_folded_ = kgrid.time_reversal_folded;
-    const core::ScopedBlasThreads blas_threads(lapack_threads_for(basis_.n_orb));
-    prepared_.resize(kgrid.k_frac.size());
 
     const int n = basis_.n_orb;
     val_idx_.clear();
@@ -770,8 +769,27 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
             throw std::invalid_argument("Frozen core leaves no valence orbitals.");
         }
     }
+    has_system_ = true;
+    prepare_kpoints(kgrid);
+}
+
+void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
+    if (!has_system_) {
+        throw std::logic_error("prepare_kpoints() needs a prior prepare().");
+    }
+    if (kgrid.k_frac.empty() || kgrid.k_frac.size() != kgrid.weights.size()) {
+        throw std::invalid_argument("KPointGrid must be non-empty with matching weights.");
+    }
+    is_prepared_ = false;
+    tr_folded_ = kgrid.time_reversal_folded;
+    const int n = basis_.n_orb;
+    const int lapack_threads = lapack_threads_for(n);
+    const core::ScopedBlasThreads blas_threads(lapack_threads);
+    const std::size_t nk = kgrid.k_frac.size();
+    prepared_.resize(nk);
     const bool frozen = !core_idx_.empty();
-    for (std::size_t ik = 0; ik < kgrid.k_frac.size(); ++ik) {
+    // One k-point: Bloch overlap and its factor; writes only prepared_[ik] (T-3).
+    const auto factor_k = [&](const std::size_t ik) {
         auto& pk = prepared_[ik];
         pk.k_frac = kgrid.k_frac[ik];
         pk.weight = kgrid.weights[ik];
@@ -801,7 +819,7 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
                 frozen_core_factors(n, s_mat, val_idx_, core_idx_, pk.fc_sinv_cplx, pk.fc_z_cplx,
                                     pk.chol_cplx, pk.s_rcond);
             }
-            continue;
+            return;
         }
 
         if (pk.is_real_k) {
@@ -906,8 +924,40 @@ void LapackEigenSolver::prepare(const core::Structure& structure, const core::Ba
                 }
             }
         }
+    };
+    // Independent k-points in parallel when LAPACK runs single-threaded, as the (spin, k) solves
+    // (R-E7); threaded LAPACK keeps them sequential. Scratch per k-point is a few n x n matrices
+    // with n below kThreadedLapackMinDim. Errors are rethrown in k order after the loop.
+    if (nk > 1 && lapack_threads == 1) {
+        std::vector<std::exception_ptr> errors(nk);
+        Kokkos::parallel_for(
+            "siesta_kokkos_prepare_k",
+            Kokkos::RangePolicy<core::HostExecSpace, Kokkos::Schedule<Kokkos::Dynamic>>(0, nk),
+            [&](const std::size_t ik) {
+                try {
+                    factor_k(ik);
+                } catch (...) {
+                    errors[ik] = std::current_exception();
+                }
+            });
+        Kokkos::fence();
+        for (const auto& e : errors) {
+            if (e) {
+                std::rethrow_exception(e);
+            }
+        }
+    } else {
+        for (std::size_t ik = 0; ik < nk; ++ik) {
+            factor_k(ik);
+        }
     }
     is_prepared_ = true;
+}
+
+int LapackEigenSolver::solve_dimension(int nspin) const noexcept {
+    const bool is_nc = (nspin == 4 || nspin == 8);
+    const int n = core_idx_.empty() ? basis_.n_orb : static_cast<int>(val_idx_.size());
+    return is_nc ? 2 * n : n;
 }
 
 bool LapackEigenSolver::uses_device_eigen(int dim) const noexcept {
@@ -947,11 +997,13 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
     const std::size_t nnz_u = static_cast<std::size_t>(pattern_.nnz);
     const int n = basis_.n_orb;
     const int dim = is_nc ? (2 * n) : n;
-    const core::ScopedBlasThreads blas_threads(lapack_threads_for(dim));
+    const bool frozen = !core_idx_.empty();
+    // Frozen core: the dense eigenproblem is the valence one (T-5); dispatch on its dimension.
+    const int solve_dim = solve_dimension(nspin);
+    const core::ScopedBlasThreads blas_threads(lapack_threads_for(solve_dim));
     const std::size_t nu = static_cast<std::size_t>(n);
     const std::size_t dimu = static_cast<std::size_t>(dim);
     const std::size_t nk = prepared_.size();
-    const bool frozen = !core_idx_.empty();
     std::vector<int> vi_nc;
     std::vector<int> ci_nc;
     if (frozen && is_nc) {
@@ -974,9 +1026,9 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
     // Every job writes only its own SolvedState; the band range is taken afterwards.
     // Large problems on CUDA builds diagonalise on the GPU (cuSOLVER; eigen_backend), one after
     // another: device calls are not made from host parallel regions.
-    const bool device_eig = uses_device_eigen(dim);
+    const bool device_eig = uses_device_eigen(solve_dim);
     const std::size_t n_jobs = static_cast<std::size_t>(n_blk) * nk;
-    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(dim) == 1 && !device_eig;
+    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(solve_dim) == 1 && !device_eig;
     const auto run_jobs = [&](const auto& job) {
         if (!parallel_jobs) {
             for (std::size_t j = 0; j < n_jobs; ++j) {

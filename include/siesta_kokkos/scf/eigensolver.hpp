@@ -253,6 +253,18 @@ public:
                  const KPointGrid& kgrid);
 
     /**
+     * @brief Factor the overlap at new k-points for the geometry, pattern, overlap and frozen core
+     * of the last \c prepare() (band chunks; review T-4).
+     *
+     * Skips the invariant setup (copies of basis, pattern and overlap, translation table, frozen
+     * core split); every change of those goes through \c prepare(). The k-points are factored in
+     * parallel when LAPACK runs single-threaded (T-3); results equal a sequential \c prepare().
+     *
+     * @param kgrid Reciprocal-space points and weights.
+     */
+    void prepare_kpoints(const KPointGrid& kgrid);
+
+    /**
      * @brief Solve \f$H(\mathbf{k}) C = S(\mathbf{k}) C \varepsilon\f$ and build sparse \f$D, E\f$.
      *
      * @par Theory
@@ -327,6 +339,10 @@ public:
     /// Whether a problem of dimension \p dim is diagonalised on the device.
     [[nodiscard]] bool uses_device_eigen(int dim) const noexcept;
 
+    /// Dimension of the dense eigenproblems after \c prepare(): \c n_orb (twice for spinors), or
+    /// the valence count with a frozen core (dispatch of threads and cuSOLVER; review T-5).
+    [[nodiscard]] int solve_dimension(int nspin) const noexcept;
+
     /// Smallest reciprocal condition number of \f$S(\mathbf{k})\f$ over the prepared k-points
     /// (OPEN_ISSUES A11: near-linear dependence of large bases); 1 before \c prepare().
     [[nodiscard]] double min_overlap_rcond() const noexcept {
@@ -368,6 +384,7 @@ private:
     bool force_lowdin_ = false;
     bool compute_edm_ = true;
     bool is_prepared_ = false;
+    bool has_system_ = false; ///< Geometry, pattern and overlap set by prepare() (T-4).
     core::Structure structure_;
     core::BasisData basis_;
     core::SparsePattern pattern_;
