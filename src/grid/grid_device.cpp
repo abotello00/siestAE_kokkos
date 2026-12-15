@@ -60,6 +60,54 @@ template <class T> Kokkos::View<T*, Mem> upload(const std::vector<T>& h, const c
     return d;
 }
 
+/// Bytes of the host staging buffer used to pack consecutive batches for one device copy (T-8).
+constexpr std::size_t kUploadStagingBytes = std::size_t{32} << 20;
+
+/// Copies the host batches \p parts into \p d at offsets \p offset_of(b) (contiguous in b):
+/// directly when the host can write \p d, else packed into a bounded staging buffer, one device
+/// copy per full buffer (a batch larger than the buffer is copied alone).
+template <class OffsetOf>
+void upload_batches(const std::vector<std::vector<double>>& parts, const OffsetOf& offset_of,
+                    const Kokkos::View<double*, Mem>& d) {
+    using HostV = Kokkos::View<const double*, Kokkos::HostSpace, HostUnmanaged>;
+    if constexpr (Kokkos::SpaceAccessibility<Kokkos::HostSpace, Mem>::accessible) {
+        for (std::size_t b = 0; b < parts.size(); ++b) {
+            std::copy(parts[b].begin(), parts[b].end(), d.data() + offset_of(b));
+        }
+        Kokkos::fence();
+    } else {
+        const std::size_t cap = kUploadStagingBytes / sizeof(double);
+        std::vector<double> stage;
+        stage.reserve(cap);
+        std::size_t stage_off = 0;
+        const auto flush = [&] {
+            if (!stage.empty()) {
+                Kokkos::deep_copy(
+                    Kokkos::subview(d, std::make_pair(stage_off, stage_off + stage.size())),
+                    HostV(stage.data(), stage.size()));
+                stage.clear();
+            }
+        };
+        for (std::size_t b = 0; b < parts.size(); ++b) {
+            const auto& p = parts[b];
+            if (stage.size() + p.size() > cap) {
+                flush();
+            }
+            if (p.size() > cap) {
+                const std::size_t off = offset_of(b);
+                Kokkos::deep_copy(Kokkos::subview(d, std::make_pair(off, off + p.size())),
+                                  HostV(p.data(), p.size()));
+                continue;
+            }
+            if (stage.empty()) {
+                stage_off = offset_of(b);
+            }
+            stage.insert(stage.end(), p.begin(), p.end());
+        }
+        flush();
+    }
+}
+
 template <class T> void download(const Kokkos::View<T*, Mem>& d, std::vector<T>& h) {
     h.resize(d.extent(0));
     if (!h.empty()) {
@@ -410,17 +458,11 @@ std::shared_ptr<const DeviceGridCache> build_device_grid_cache(const BeckeGrid& 
                 grid.batch_active_orbs[static_cast<std::size_t>(o_beg + a)].orb_idx;
         }
     }
-    std::vector<double> phi(static_cast<std::size_t>(phi_off.back()));
-    std::vector<double> grad(3 * phi.size());
     for (std::size_t b = 0; b < nb_u; ++b) {
-        const auto off = static_cast<std::size_t>(phi_off[b]);
         const auto len = static_cast<std::size_t>(phi_off[b + 1] - phi_off[b]);
         if (ctx.phi_batches[b].size() != len || ctx.grad_phi_batches[b].size() != 3 * len) {
             throw std::runtime_error("build_device_grid_cache: cached batch size mismatch.");
         }
-        std::copy(ctx.phi_batches[b].begin(), ctx.phi_batches[b].end(), phi.begin() + off);
-        std::copy(ctx.grad_phi_batches[b].begin(), ctx.grad_phi_batches[b].end(),
-                  grad.begin() + 3 * off);
     }
     std::vector<int> block_ncols(ctx.block_ncols.begin(), ctx.block_ncols.end());
     std::vector<int> block_offsets(ctx.block_offsets.begin(), ctx.block_offsets.end());
@@ -439,8 +481,19 @@ std::shared_ptr<const DeviceGridCache> build_device_grid_cache(const BeckeGrid& 
     dc->block_start = upload(ctx.block_start, "skk_grid_block_start");
     dc->block_ncols = upload(block_ncols, "skk_grid_block_ncols");
     dc->block_offsets = upload(block_offsets, "skk_grid_block_offsets");
-    dc->phi = upload(phi, "skk_grid_phi");
-    dc->grad = upload(grad, "skk_grid_grad");
+    // Orbital values and gradients go batch by batch into the device arrays (T-8): no flattened
+    // host copy of the whole cache next to the batches.
+    const auto n_phi = static_cast<std::size_t>(phi_off.back());
+    dc->phi = Kokkos::View<double*, Mem>(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("skk_grid_phi")), n_phi);
+    dc->grad = Kokkos::View<double*, Mem>(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("skk_grid_grad")), 3 * n_phi);
+    upload_batches(
+        ctx.phi_batches, [&](std::size_t b) { return static_cast<std::size_t>(phi_off[b]); },
+        dc->phi);
+    upload_batches(
+        ctx.grad_phi_batches,
+        [&](std::size_t b) { return 3 * static_cast<std::size_t>(phi_off[b]); }, dc->grad);
     dc->weights = upload(grid.weights, "skk_grid_weights");
     return dc;
 }
@@ -514,7 +567,9 @@ std::vector<double> assemble_potential_matrix_device(const DeviceGridCache& dc,
                                                          static_cast<std::size_t>(dc.nnz));
     const auto d_v = upload(v_loc, "skk_grid_v");
     const bool has_grad = !grad_pot.empty();
-    const auto d_g = upload(has_grad ? grad_pot : std::vector<double>(1, 0.0), "skk_grid_gpot");
+    // Branch around the upload: `has_grad ? grad_pot : vector(1)` would copy grad_pot (T-8).
+    const auto d_g = has_grad ? upload(grad_pot, "skk_grid_gpot")
+                              : upload(std::vector<double>(1, 0.0), "skk_grid_gpot");
     VmatFunctor f{dc.pt_off,   dc.phi_off, dc.act_off, dc.pb_off, dc.n_groups, dc.phi,
                   dc.grad,     dc.weights, d_v,        d_g,       vmat,        EdgeLookup(dc),
                   dc.n_points, dc.nnz,     n_pot,      has_grad};

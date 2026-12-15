@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -424,6 +425,11 @@ json profile_to_json(const siesta_kokkos::scf::SCFProfileTimings& p) {
         {"symmetry_s", p.symmetry_s},
         {"neighbor_two_center_s", p.neighbor_two_center_s},
         {"two_center_setup_s", p.two_center_setup_s},
+        {"eigen_dense_s", p.eigen_dense_s},
+        {"eigen_device_alloc_s", p.eigen_device_alloc_s},
+        {"eigen_device_h2d_s", p.eigen_device_h2d_s},
+        {"eigen_device_solve_s", p.eigen_device_solve_s},
+        {"eigen_device_d2h_s", p.eigen_device_d2h_s},
         {"species_s", p.species_s},
         {"neighbor_pattern_s", p.neighbor_pattern_s},
         {"symmetry_group_s", p.symmetry_group_s},
@@ -696,6 +702,9 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
 
     siesta_kokkos::scf::LapackEigenSolver solver;
     solver.set_backend(config.eigen_backend); // S-4: the SCF's eigensolver backend, not Auto
+    const auto eig_t0 = siesta_kokkos::scf::eigen_stage_times();
+    const auto t_bands = std::chrono::steady_clock::now();
+    double prepare_s = 0.0;
     // Per chunk the values come [block][k][state]; gather them into [block][k][state] overall.
     std::vector<std::vector<double>> per_blk(n_blk);
     std::size_t n_states = 0;
@@ -705,11 +714,13 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
         kg.k_frac.assign(k_frac.begin() + static_cast<std::ptrdiff_t>(k0),
                          k_frac.begin() + static_cast<std::ptrdiff_t>(k1));
         kg.weights.assign(k1 - k0, 1.0 / static_cast<double>(k_frac.size()));
+        const auto t_prep = std::chrono::steady_clock::now();
         if (k0 == 0) {
             solver.prepare(structure, res.basis, res.pattern, res.s_sparse, kg);
         } else {
             solver.prepare_kpoints(kg); // same geometry, pattern and overlap (T-4)
         }
+        prepare_s += seconds_since(t_prep);
         const std::vector<double> ev = solver.eigenvalues(res.h_out, config.nspin);
         n_states = ev.size() / (n_blk * (k1 - k0));
         const std::size_t per = (k1 - k0) * n_states;
@@ -726,6 +737,16 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
     bands["eigenvalues_ha"] = nest_eigenvalues(flat, n_blk, k_frac.size());
     bands["eigen_on_device"] = solver.uses_device_eigen(solver.solve_dimension(config.nspin));
     bands["chunk_kpoints"] = chunk;
+    // Stage split of the band solve (T-6): overlap preparation, time inside syevd/heevd, cuSOLVER
+    // buffer setup, copies and solve; the rest is Bloch assembly and the Cholesky transforms.
+    const auto eig_t1 = siesta_kokkos::scf::eigen_stage_times();
+    bands["stage_s"] = {{"total", seconds_since(t_bands)},
+                        {"prepare", prepare_s},
+                        {"dense", eig_t1.dense_s - eig_t0.dense_s},
+                        {"device_alloc", eig_t1.device_alloc_s - eig_t0.device_alloc_s},
+                        {"device_h2d", eig_t1.device_h2d_s - eig_t0.device_h2d_s},
+                        {"device_solve", eig_t1.device_solve_s - eig_t0.device_solve_s},
+                        {"device_d2h", eig_t1.device_d2h_s - eig_t0.device_d2h_s}};
     return bands;
 }
 
@@ -1225,6 +1246,10 @@ int run_optimize_basis(const std::string& case_path) {
 int main(int argc, char** argv) {
     try {
         siesta_kokkos::core::KokkosGuard kokkos_guard(argc, argv);
+        // Experimental W_G group width of the device Hartree path (review T-7), for benchmarks.
+        if (const char* w = std::getenv("SIESTA_KOKKOS_WG_GROUP_WIDTH"); w != nullptr && *w) {
+            siesta_kokkos::hartree::set_device_wg_group_width(std::stoi(w));
+        }
 
         if (argc < 2) {
             std::cerr

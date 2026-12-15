@@ -11,6 +11,7 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <mutex>
 #include <stdexcept>
@@ -32,6 +33,12 @@ using HostD = Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokk
 
 std::mutex g_mutex;
 cusolverDnHandle_t g_handle = nullptr;
+// Device buffers reused across calls under g_mutex, grown to the largest problem seen and
+// released before Kokkos finalizes (review T-6: no allocation per (spin, k) solve).
+DevD g_a;
+DevD g_w;
+DevD g_work;
+DevI g_info;
 
 void check(cusolverStatus_t s, const char* what) {
     if (s != CUSOLVER_STATUS_SUCCESS) {
@@ -45,6 +52,10 @@ cusolverDnHandle_t handle() {
     if (g_handle == nullptr) {
         check(cusolverDnCreate(&g_handle), "handle creation");
         Kokkos::push_finalize_hook([] {
+            g_a = DevD();
+            g_w = DevD();
+            g_work = DevD();
+            g_info = DevI();
             if (g_handle != nullptr) {
                 cusolverDnDestroy(g_handle);
                 g_handle = nullptr;
@@ -55,8 +66,20 @@ cusolverDnHandle_t handle() {
     return g_handle;
 }
 
-DevD dev_buffer(const char* label, std::size_t n) {
-    return DevD(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(label)), n);
+/// \p v holds at least \p n doubles (reallocated, old buffer freed first, only when too small).
+void ensure(DevD& v, const char* label, std::size_t n) {
+    if (v.extent(0) < n) {
+        v = DevD();
+        v = DevD(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(label)), n);
+    }
+}
+
+using Clock = std::chrono::steady_clock;
+double lap(Clock::time_point& t) {
+    const auto now = Clock::now();
+    const double s = std::chrono::duration<double>(now - t).count();
+    t = now;
+    return s;
 }
 
 int info_value(const DevI& d_info) {
@@ -75,27 +98,35 @@ void device_syevd(int n, double* a, double* w, bool vectors) {
     const std::lock_guard<std::mutex> lock(g_mutex);
     const auto nn = static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
     const auto nu = static_cast<std::size_t>(n);
+    auto t = Clock::now();
     cusolverDnHandle_t h = handle();
-    DevD d_a = dev_buffer("skk_eig_a", nn);
-    DevD d_w = dev_buffer("skk_eig_w", nu);
-    DevI d_info("skk_eig_info", 1);
-    Kokkos::deep_copy(d_a, HostD(a, nn));
+    ensure(g_a, "skk_eig_a", nn);
+    ensure(g_w, "skk_eig_w", nu);
+    if (g_info.extent(0) == 0) {
+        g_info = DevI("skk_eig_info", 1);
+    }
     int lwork = 0;
-    check(cusolverDnDsyevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, d_a.data(), n, d_w.data(),
+    check(cusolverDnDsyevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, g_a.data(), n, g_w.data(),
                                       &lwork),
           "Dsyevd workspace query");
-    DevD d_work = dev_buffer("skk_eig_work", static_cast<std::size_t>(lwork > 0 ? lwork : 1));
-    check(cusolverDnDsyevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, d_a.data(), n, d_w.data(),
-                           d_work.data(), lwork, d_info.data()),
+    ensure(g_work, "skk_eig_work", static_cast<std::size_t>(lwork > 0 ? lwork : 1));
+    add_eigen_time(EigenStage::DeviceAlloc, lap(t));
+    Kokkos::deep_copy(Kokkos::subview(g_a, std::make_pair(std::size_t{0}, nn)), HostD(a, nn));
+    add_eigen_time(EigenStage::DeviceH2D, lap(t));
+    check(cusolverDnDsyevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, g_a.data(), n, g_w.data(),
+                           g_work.data(), lwork, g_info.data()),
           "Dsyevd");
-    if (const int info = info_value(d_info); info != 0) {
+    const int info = info_value(g_info); // synchronizes
+    add_eigen_time(EigenStage::DeviceSolve, lap(t));
+    if (info != 0) {
         throw std::runtime_error("cuSOLVER Dsyevd diagonalization failed (info " +
                                  std::to_string(info) + ").");
     }
     if (vectors) {
-        Kokkos::deep_copy(HostD(a, nn), d_a);
+        Kokkos::deep_copy(HostD(a, nn), Kokkos::subview(g_a, std::make_pair(std::size_t{0}, nn)));
     }
-    Kokkos::deep_copy(HostD(w, nu), d_w);
+    Kokkos::deep_copy(HostD(w, nu), Kokkos::subview(g_w, std::make_pair(std::size_t{0}, nu)));
+    add_eigen_time(EigenStage::DeviceD2H, lap(t));
 }
 
 void device_heevd(int n, std::complex<double>* a, double* w, bool vectors) {
@@ -103,28 +134,37 @@ void device_heevd(int n, std::complex<double>* a, double* w, bool vectors) {
     const std::lock_guard<std::mutex> lock(g_mutex);
     const auto nn2 = 2 * static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
     const auto nu = static_cast<std::size_t>(n);
+    auto t = Clock::now();
     cusolverDnHandle_t h = handle();
-    DevD d_a = dev_buffer("skk_eig_a", nn2); // interleaved re/im = cuDoubleComplex
-    DevD d_w = dev_buffer("skk_eig_w", nu);
-    DevI d_info("skk_eig_info", 1);
-    Kokkos::deep_copy(d_a, HostD(reinterpret_cast<double*>(a), nn2));
-    auto* za = reinterpret_cast<cuDoubleComplex*>(d_a.data());
+    ensure(g_a, "skk_eig_a", nn2); // interleaved re/im = cuDoubleComplex
+    ensure(g_w, "skk_eig_w", nu);
+    if (g_info.extent(0) == 0) {
+        g_info = DevI("skk_eig_info", 1);
+    }
+    auto* za = reinterpret_cast<cuDoubleComplex*>(g_a.data());
     int lwork = 0;
     check(
-        cusolverDnZheevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, d_w.data(), &lwork),
+        cusolverDnZheevd_bufferSize(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, g_w.data(), &lwork),
         "Zheevd workspace query");
-    DevD d_work = dev_buffer("skk_eig_work", 2 * static_cast<std::size_t>(lwork > 0 ? lwork : 1));
-    check(cusolverDnZheevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, d_w.data(),
-                           reinterpret_cast<cuDoubleComplex*>(d_work.data()), lwork, d_info.data()),
+    ensure(g_work, "skk_eig_work", 2 * static_cast<std::size_t>(lwork > 0 ? lwork : 1));
+    add_eigen_time(EigenStage::DeviceAlloc, lap(t));
+    const auto a_sub = Kokkos::subview(g_a, std::make_pair(std::size_t{0}, nn2));
+    Kokkos::deep_copy(a_sub, HostD(reinterpret_cast<double*>(a), nn2));
+    add_eigen_time(EigenStage::DeviceH2D, lap(t));
+    check(cusolverDnZheevd(h, mode, CUBLAS_FILL_MODE_UPPER, n, za, n, g_w.data(),
+                           reinterpret_cast<cuDoubleComplex*>(g_work.data()), lwork, g_info.data()),
           "Zheevd");
-    if (const int info = info_value(d_info); info != 0) {
+    const int info = info_value(g_info); // synchronizes
+    add_eigen_time(EigenStage::DeviceSolve, lap(t));
+    if (info != 0) {
         throw std::runtime_error("cuSOLVER Zheevd diagonalization failed (info " +
                                  std::to_string(info) + ").");
     }
     if (vectors) {
-        Kokkos::deep_copy(HostD(reinterpret_cast<double*>(a), nn2), d_a);
+        Kokkos::deep_copy(HostD(reinterpret_cast<double*>(a), nn2), a_sub);
     }
-    Kokkos::deep_copy(HostD(w, nu), d_w);
+    Kokkos::deep_copy(HostD(w, nu), Kokkos::subview(g_w, std::make_pair(std::size_t{0}, nu)));
+    add_eigen_time(EigenStage::DeviceD2H, lap(t));
 }
 
 #else

@@ -402,4 +402,20 @@ private:
     std::vector<int> core_idx_;
 };
 
+/// Cumulative seconds of this process in the dense eigen-decompositions (review T-6): \c dense_s
+/// is the time inside the LAPACK or cuSOLVER calls (summed over host threads when (spin, k) solves
+/// run in parallel); the \c device_* parts split cuSOLVER calls into buffer setup, host-to-device
+/// copy, solve and device-to-host copy. The rest of a solve (Bloch assembly, Cholesky transforms,
+/// back-transformation, occupations, density matrices) is the eigensolver time minus \c dense_s.
+struct EigenStageTimes {
+    double dense_s = 0.0;        ///< Inside syevd/heevd (host or device).
+    double device_alloc_s = 0.0; ///< cuSOLVER handle, workspace query and buffer growth.
+    double device_h2d_s = 0.0;   ///< Matrix upload.
+    double device_solve_s = 0.0; ///< cuSOLVER syevd/heevd to completion.
+    double device_d2h_s = 0.0;   ///< Eigenvectors and eigenvalues download.
+};
+
+/// Snapshot of the process-wide \c EigenStageTimes (differences of two snapshots time a stage).
+[[nodiscard]] EigenStageTimes eigen_stage_times() noexcept;
+
 } // namespace siesta_kokkos::scf

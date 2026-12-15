@@ -524,7 +524,8 @@ GridEvalContext build_grid_eval_context(const core::Structure& structure,
                                         const core::BasisData& basis,
                                         const core::SparsePattern& pattern, const BeckeGrid& grid,
                                         std::size_t max_cache_bytes, bool force_pinned_streaming,
-                                        int stream_chunk_batches, bool device_kernels) {
+                                        int stream_chunk_batches, bool device_kernels,
+                                        std::size_t device_reserve_bytes) {
     structure.validate();
     basis.validate();
     pattern.validate();
@@ -618,10 +619,12 @@ GridEvalContext build_grid_eval_context(const core::Structure& structure,
             });
     }
     Kokkos::fence();
-    // The device copy holds the orbitals (total_orbital_bytes) plus small edge tables; without room
-    // the density and potential matrix stay on the host.
+    // The device copy holds the orbitals (total_orbital_bytes) plus small edge tables, next to the
+    // other stages' device buffers (device_reserve_bytes, T-9); without room the density and
+    // potential matrix stay on the host.
     if (device_kernels && cache_orbs &&
-        detail::device_memory_fits(ctx.total_orbital_bytes + ctx.total_orbital_bytes / 8)) {
+        detail::device_memory_fits(ctx.total_orbital_bytes + ctx.total_orbital_bytes / 8 +
+                                   device_reserve_bytes)) {
         ctx.device = detail::build_device_grid_cache(grid, ctx, pattern);
     }
     return ctx;

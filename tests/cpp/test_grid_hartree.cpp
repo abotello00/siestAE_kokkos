@@ -794,6 +794,26 @@ TEST_CASE("Device Hartree point loops reproduce the host backend", "[hartree][de
         const auto h = hartree.evaluate(st, grid, rho_tot, cfg, 0.0, &free0, true);
         cfg.hartree_backend = HartreeBackend::Device;
         const auto d = hartree.evaluate(st, grid, rho_tot, cfg, 0.0, &free0, true);
+        // W_G partials in tiles of a few G (T-9): same values up to the atomic order.
+        set_device_wg_scratch_bytes(4096);
+        const auto d_tiled = hartree.evaluate(st, grid, rho_tot, cfg, 0.0, &free0, true);
+        for (std::size_t p = 0; p < d.delta_vh_sym_grid.size(); ++p) {
+            // Atomic order of the adjoint sums: up to ~1.2e-12 between two device runs.
+            REQUIRE(std::abs(d_tiled.delta_vh_sym_grid[p] - d.delta_vh_sym_grid[p]) <=
+                    1.0e-11 * std::max(1.0, std::abs(d.delta_vh_sym_grid[p])));
+        }
+        // Grouped W_G (T-7; phases advanced by rotation), also with groups clipped at tiles.
+        for (const int w : {2, 4, 6}) {
+            set_device_wg_group_width(w);
+            const auto dg = hartree.evaluate(st, grid, rho_tot, cfg, 0.0, &free0, true);
+            for (std::size_t p = 0; p < d.delta_vh_sym_grid.size(); ++p) {
+                REQUIRE(std::abs(dg.delta_vh_sym_grid[p] - d.delta_vh_sym_grid[p]) <=
+                        1.0e-11 * std::max(1.0, std::abs(d.delta_vh_sym_grid[p])));
+            }
+        }
+        set_device_wg_group_width(1);
+        set_device_wg_scratch_bytes(0);
+        REQUIRE_THROWS_AS(set_device_wg_group_width(3), std::invalid_argument);
         const double e_scale = std::max(1.0, std::abs(h.e_hartree_delta_ha));
         REQUIRE(std::abs(h.e_hartree_delta_ha - d.e_hartree_delta_ha) <= 1.0e-12 * e_scale);
         double v_max = 0.0;
@@ -853,6 +873,21 @@ TEST_CASE("Device Hartree force loops reproduce the host backend", "[hartree][de
         const auto h = hartree.evaluate_with_forces(st, grid, rho_tot, cfg, {}, false, 0.0, &free0);
         cfg.hartree_backend = HartreeBackend::Device;
         const auto d = hartree.evaluate_with_forces(st, grid, rho_tot, cfg, {}, false, 0.0, &free0);
+        // Owner-resolved W_G partials in tiles of a few G (T-9).
+        set_device_wg_scratch_bytes(4096);
+        const auto dt =
+            hartree.evaluate_with_forces(st, grid, rho_tot, cfg, {}, false, 0.0, &free0);
+        set_device_wg_scratch_bytes(0);
+        for (std::size_t a = 0; a < d.f_hartree_geom.size(); ++a) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                // Atomic accumulation order: ~1e-12 between two device runs.
+                REQUIRE(std::abs(dt.f_hartree_geom[a][c] - d.f_hartree_geom[a][c]) <= 1.0e-11);
+            }
+        }
+        for (std::size_t k = 0; k < 9; ++k) {
+            REQUIRE(std::abs(dt.raw_stress_hartree_geom[k] - d.raw_stress_hartree_geom[k]) <=
+                    1.0e-11 * std::max(1.0, std::abs(d.raw_stress_hartree_geom[k])));
+        }
         REQUIRE(std::abs(h.eval.e_hartree_delta_ha - d.eval.e_hartree_delta_ha) <=
                 1.0e-12 * std::max(1.0, std::abs(h.eval.e_hartree_delta_ha)));
         double f_max = 0.0;

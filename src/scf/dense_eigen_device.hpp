@@ -17,4 +17,10 @@ void device_syevd(int n, double* a, double* w, bool vectors = true);
 /// As device_syevd for a complex Hermitian matrix (cusolverDnZheevd).
 void device_heevd(int n, std::complex<double>* a, double* w, bool vectors = true);
 
+/// Stages of the dense eigen-decompositions timed process-wide (review T-6).
+enum class EigenStage { Dense, DeviceAlloc, DeviceH2D, DeviceSolve, DeviceD2H };
+
+/// Adds \p seconds to \p stage (thread-safe).
+void add_eigen_time(EigenStage stage, double seconds) noexcept;
+
 } // namespace siesta_kokkos::scf::detail

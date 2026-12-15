@@ -32,6 +32,25 @@ namespace siesta_kokkos::scf {
 
 namespace {
 
+/// Device memory the Hartree and eigensolver stages may hold while the grid orbital copy is
+/// resident (review T-9): the W_G scratch budget when the device Hartree kernels run, and the
+/// cuSOLVER buffers of one complex n x n problem (matrix, workspace ~ 3 x 16 n^2 bytes) when the
+/// dense solves may run on the device.
+std::size_t device_reserve_bytes(const core::SCFConfig& cfg, int n_orb) {
+    if constexpr (!core::kHasDeviceExecution) {
+        return 0;
+    }
+    std::size_t bytes = 0;
+    if (hartree::hartree_uses_device_kernels(cfg)) {
+        bytes += hartree::device_wg_scratch_bytes();
+    }
+    if (cfg.eigen_backend != core::EigenBackend::Host) {
+        const auto n = static_cast<std::size_t>(n_orb);
+        bytes += 48 * n * n;
+    }
+    return bytes;
+}
+
 double max_abs_diff(const std::vector<double>& a, const std::vector<double>& b) {
     double m = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -328,7 +347,8 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
         structure, species, basis, pattern, grid,
         options.grid_max_cache_bytes > 0 ? options.grid_max_cache_bytes
                                          : grid::default_grid_cache_bytes(),
-        options.force_pinned_streaming, options.stream_chunk_batches, grid_on_device);
+        options.force_pinned_streaming, options.stream_chunk_batches, grid_on_device,
+        device_reserve_bytes(eff_cfg, basis.n_orb));
     grid.batch_plan.use_pinned_streaming = grid_ctx.use_pinned_streaming;
     prof.grid_context_s += elapsed_s(t0);
     prof.grid_orbitals_cached = grid_ctx.orbitals_cached;
@@ -462,6 +482,7 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     eigensolver.set_backend(eff_cfg.eigen_backend);
     eigensolver.set_compute_edm(options.compute_forces_stress || options.keep_edm);
     eigensolver.prepare(structure, basis, pattern, tc_der.overlap, kgrid);
+    const EigenStageTimes eig_t0 = eigen_stage_times(); // dense eigen stages of this run (T-6)
     // On the solved dimension: the valence one with a frozen core (T-5).
     prof.eigen_on_device =
         eigensolver.uses_device_eigen(eigensolver.solve_dimension(eff_cfg.nspin));
@@ -945,6 +966,14 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     result.overlap_rcond_min = eigensolver.min_overlap_rcond();
     result.n_frozen_core_orbitals = eigensolver.n_frozen_orbitals();
     result.overlap_lowdin_kpoints = eigensolver.n_lowdin_fallbacks();
+    {
+        const EigenStageTimes eig_t1 = eigen_stage_times();
+        prof.eigen_dense_s = eig_t1.dense_s - eig_t0.dense_s;
+        prof.eigen_device_alloc_s = eig_t1.device_alloc_s - eig_t0.device_alloc_s;
+        prof.eigen_device_h2d_s = eig_t1.device_h2d_s - eig_t0.device_h2d_s;
+        prof.eigen_device_solve_s = eig_t1.device_solve_s - eig_t0.device_solve_s;
+        prof.eigen_device_d2h_s = eig_t1.device_d2h_s - eig_t0.device_d2h_s;
+    }
     prof.total_s = elapsed_s(t_total_start);
     result.profile = prof;
     return result;

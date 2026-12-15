@@ -15,11 +15,13 @@
 #include "siesta_kokkos/core/constants.hpp"
 #include "siesta_kokkos/core/kokkos_ctx.hpp"
 #include "siesta_kokkos/core/math_utils.hpp"
+#include "siesta_kokkos/hartree/multipole_hartree.hpp"
 
 #include <Kokkos_Core.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -104,7 +106,11 @@ template <int LC, bool Periodic, bool HasAdj, bool Forces> struct DvhPointFuncto
     Kokkos::Array<double, 9> cell{};
     Kokkos::Array<double, 9> rec{};
 
-    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p) const {
+    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p) const { eval(p, nullptr); }
+
+    /// One point; with forces the raw virial goes to \p st_acc when given (reduction, T-10),
+    /// else atomically to st_out.
+    KOKKOS_INLINE_FUNCTION void eval(const std::int64_t p, double* st_acc) const {
         const double rx = xyz(3 * p + 0);
         const double ry = xyz(3 * p + 1);
         const double rz = xyz(3 * p + 2);
@@ -212,8 +218,14 @@ template <int LC, bool Periodic, bool HasAdj, bool Forces> struct DvhPointFuncto
             for (int c = 0; c < 3; ++c) {
                 Kokkos::atomic_add(&f_out(3 * o + c), fo[c]);
             }
-            for (int k = 0; k < 9; ++k) {
-                Kokkos::atomic_add(&st_out(k), st[k]);
+            if (st_acc != nullptr) {
+                for (int k = 0; k < 9; ++k) {
+                    st_acc[k] += st[k];
+                }
+            } else {
+                for (int k = 0; k < 9; ++k) {
+                    Kokkos::atomic_add(&st_out(k), st[k]);
+                }
             }
         }
 
@@ -261,12 +273,14 @@ template <bool Moments> struct WgPartialFunctor {
     Kokkos::View<const double*, Mem> upt;           // [3 * P], Moments only
     Kokkos::View<const int*, Mem> g_m;              // [3 * n_g]
     Kokkos::View<const std::int64_t*, Mem> blk_beg; // [n_blk + 1]
-    Kokkos::View<double*, Mem> partial;             // [kOut * n_blk * n_g]
-    int n_g = 0;
+    Kokkos::View<double*, Mem> partial;             // [kOut * n_blk * n_gt]
+    int g0 = 0;                                     // first G of this tile (T-9)
+    int n_gt = 0;                                   // G per tile
     int m_off1 = 0;
     int m_off2 = 0;
 
-    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t b, const std::int64_t gi) const {
+    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t b, const std::int64_t j) const {
+        const std::int64_t gi = g0 + j;
         const double m1 = static_cast<double>(g_m(3 * gi + 0));
         const double m2 = static_cast<double>(g_m(3 * gi + 1) - m_off1);
         const double m3 = static_cast<double>(g_m(3 * gi + 2) - m_off2);
@@ -291,9 +305,68 @@ template <bool Moments> struct WgPartialFunctor {
                 }
             }
         }
-        const std::int64_t o = kOut * (b * static_cast<std::int64_t>(n_g) + gi);
+        const std::int64_t o = kOut * (b * static_cast<std::int64_t>(n_gt) + j);
         for (int k = 0; k < kOut; ++k) {
             partial(o + k) = acc[k];
+        }
+    }
+};
+
+/**
+ * W_G partials (no moments) for groups of up to W consecutive m3 at fixed (m1, m2) (review T-7):
+ * per point one direct phase for the group's first G, then e^{i 2 pi w2} advanced by complex
+ * multiplication; the point order per G is unchanged. W is a compile-time bound, so the
+ * accumulators stay in registers (unrolled loop, static indices).
+ */
+template <int W> struct WgPartialGroupedFunctor {
+    Kokkos::View<const double*, Mem> wfrac;         // [3 * P]
+    Kokkos::View<const double*, Mem> ap;            // [P]
+    Kokkos::View<const int*, Mem> g_m;              // [3 * n_g]
+    Kokkos::View<const std::int64_t*, Mem> blk_beg; // [n_blk + 1]
+    Kokkos::View<const int*, Mem> groups;           // [2 * n_groups]: first G, count <= W
+    Kokkos::View<double*, Mem> partial;             // [2 * n_blk * n_gt]
+    int g0 = 0;
+    int n_gt = 0;
+    int m_off1 = 0;
+    int m_off2 = 0;
+
+    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t b, const std::int64_t j) const {
+        const int gi = groups(2 * j);
+        const int cnt = groups(2 * j + 1);
+        const double m1 = static_cast<double>(g_m(3 * gi + 0));
+        const double m2 = static_cast<double>(g_m(3 * gi + 1) - m_off1);
+        const double m3 = static_cast<double>(g_m(3 * gi + 2) - m_off2);
+        double re[W];
+        double im[W];
+        for (int k = 0; k < W; ++k) {
+            re[k] = 0.0;
+            im[k] = 0.0;
+        }
+        for (std::int64_t p = blk_beg(b); p < blk_beg(b + 1); ++p) {
+            const double w2 = wfrac(3 * p + 2);
+            const double ph =
+                2.0 * core::kPi * (m1 * wfrac(3 * p + 0) + m2 * wfrac(3 * p + 1) + m3 * w2);
+            const double st = 2.0 * core::kPi * w2;
+            const double c = Kokkos::cos(st);
+            const double d = Kokkos::sin(st);
+            double a = ap(p) * Kokkos::cos(ph);
+            double h = ap(p) * Kokkos::sin(ph);
+            for (int k = 0; k < W; ++k) {
+                if (k < cnt) {
+                    re[k] += a;
+                    im[k] += h;
+                    const double r = a * c - h * d;
+                    h = a * d + h * c;
+                    a = r;
+                }
+            }
+        }
+        for (int k = 0; k < W; ++k) {
+            if (k < cnt) {
+                const std::int64_t o = 2 * (b * static_cast<std::int64_t>(n_gt) + gi + k - g0);
+                partial(o + 0) = re[k];
+                partial(o + 1) = im[k];
+            }
         }
     }
 };
@@ -303,13 +376,15 @@ struct WgReduceFunctor {
     Kokkos::View<const double*, Mem> partial;
     Kokkos::View<double*, Mem> w_tot; // [2 * n_g]
     std::int64_t n_blk = 0;
-    int n_g = 0;
+    int g0 = 0;
+    int n_gt = 0;
 
-    KOKKOS_INLINE_FUNCTION void operator()(const int gi) const {
+    KOKKOS_INLINE_FUNCTION void operator()(const int j) const {
+        const int gi = g0 + j;
         double re = 0.0;
         double im = 0.0;
         for (std::int64_t b = 0; b < n_blk; ++b) {
-            const std::int64_t o = 2 * (b * static_cast<std::int64_t>(n_g) + gi);
+            const std::int64_t o = 2 * (b * static_cast<std::int64_t>(n_gt) + j);
             re += partial(o + 0);
             im += partial(o + 1);
         }
@@ -321,18 +396,20 @@ struct WgReduceFunctor {
 /// Block-ordered reduction of the force-path partials: per G, the owner-resolved sums w_atom and
 /// the total first moments u_beta (deterministic).
 struct WgForceReduceFunctor {
-    Kokkos::View<const double*, Mem> partial; // [8 * n_blk * n_g]
+    Kokkos::View<const double*, Mem> partial; // [8 * n_blk * n_gt]
     Kokkos::View<const int*, Mem> blk_atom;   // [n_blk]
     Kokkos::View<double*, Mem> w_atom;        // [2 * (g * n_atoms + a)]
     Kokkos::View<double*, Mem> u_beta;        // [2 * (g * 3 + beta)]
     std::int64_t n_blk = 0;
-    int n_g = 0;
+    int g0 = 0;
+    int n_gt = 0;
     int n_atoms = 0;
 
-    KOKKOS_INLINE_FUNCTION void operator()(const int gi) const {
+    KOKKOS_INLINE_FUNCTION void operator()(const int j) const {
+        const int gi = g0 + j;
         double u[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         for (std::int64_t b = 0; b < n_blk; ++b) {
-            const std::int64_t o = 8 * (b * static_cast<std::int64_t>(n_g) + gi);
+            const std::int64_t o = 8 * (b * static_cast<std::int64_t>(n_gt) + j);
             const std::int64_t wa = 2 * (static_cast<std::int64_t>(gi) * n_atoms + blk_atom(b));
             w_atom(wa + 0) += partial(o + 0);
             w_atom(wa + 1) += partial(o + 1);
@@ -346,12 +423,66 @@ struct WgForceReduceFunctor {
     }
 };
 
+/// Force path with the raw virial summed by a Kokkos array reduction (9 entries) instead of nine
+/// global atomics per point (review T-10).
+template <class F> struct StressReduce {
+    using value_type = double[];
+    using size_type = unsigned;
+    F f;
+    unsigned value_count = 9;
+
+    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p, value_type st) const {
+        f.eval(p, st);
+    }
+    KOKKOS_INLINE_FUNCTION void init(value_type st) const {
+        for (unsigned k = 0; k < 9; ++k) {
+            st[k] = 0.0;
+        }
+    }
+    KOKKOS_INLINE_FUNCTION void join(value_type dst, const value_type src) const {
+        for (unsigned k = 0; k < 9; ++k) {
+            dst[k] += src[k];
+        }
+    }
+};
+
+/// Whether the force path reduces the virial (T-10 trial; SIESTA_KOKKOS_DVH_STRESS=atomic keeps
+/// the per-point atomics).
+bool stress_by_reduction() {
+    static const bool reduce = [] {
+        const char* v = std::getenv("SIESTA_KOKKOS_DVH_STRESS");
+        return v == nullptr || std::string(v) != "atomic";
+    }();
+    return reduce;
+}
+
 template <int LC, bool Periodic, bool HasAdj, bool Forces>
 void launch_points(const DvhPointFunctor<LC, Periodic, HasAdj, Forces>& f, std::int64_t n_points) {
-    Kokkos::parallel_for("siesta_kokkos_dvh_device",
-                         Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::int64_t>>(0, n_points),
-                         f);
+    const auto policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::int64_t>>(0, n_points);
+    if constexpr (Forces) {
+        if (stress_by_reduction()) {
+            Kokkos::View<double[9], Kokkos::HostSpace> st("skk_dvh_st_red");
+            Kokkos::parallel_reduce(
+                "siesta_kokkos_dvh_device", policy,
+                StressReduce<DvhPointFunctor<LC, Periodic, HasAdj, Forces>>{f, 9}, st);
+            Kokkos::fence();
+            // st_out was zeroed before the launch; add the reduced virial.
+            auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), f.st_out);
+            for (int k = 0; k < 9; ++k) {
+                h(k) += st(k);
+            }
+            Kokkos::deep_copy(f.st_out, h);
+            return;
+        }
+    }
+    Kokkos::parallel_for("siesta_kokkos_dvh_device", policy, f);
 }
+
+/// Device bytes for the reciprocal-space W_G partial sums; the G vectors are tiled to stay within
+/// it (review T-9). Settable for tests (set_device_wg_scratch_bytes).
+std::atomic<std::size_t> g_wg_scratch_bytes{kDefaultDeviceWgScratchBytes};
+/// G per W_G job (review T-7): 1, 2, 4 or 6 (set_device_wg_group_width).
+std::atomic<int> g_wg_group_width{1};
 
 using Clock = std::chrono::steady_clock;
 double lap(Clock::time_point& t) {
@@ -588,63 +719,135 @@ std::array<double, 4> dvh_points_device(const DevicePointProblem& prob,
             const auto n_blk = static_cast<std::int64_t>(h_beg.size() - 1);
             const auto blk_beg = upload(h_beg, "skk_dvh_blk_beg");
             const auto g_m = upload(prob.g_m, "skk_dvh_g_m");
-            const auto md =
-                Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>, Kokkos::IndexType<std::int64_t>>(
-                    {0, 0}, {n_blk, static_cast<std::int64_t>(n_g)});
+            // G in tiles so the partials stay within the scratch budget (T-9); per G the block
+            // order of the reduction is unchanged, so results do not depend on the tiling.
+            const int k_out = do_forces ? 8 : 2;
+            const auto per_g =
+                static_cast<std::size_t>(k_out) * sizeof(double) * static_cast<std::size_t>(n_blk);
+            const int n_gt = static_cast<int>(
+                std::clamp<std::size_t>(g_wg_scratch_bytes.load() / std::max<std::size_t>(per_g, 1),
+                                        1, static_cast<std::size_t>(n_g)));
+            Kokkos::View<double*, Mem> part(
+                Kokkos::view_alloc(Kokkos::WithoutInitializing,
+                                   std::string(do_forces ? "skk_dvh_wf_part" : "skk_dvh_wg_part")),
+                static_cast<std::size_t>(k_out) * static_cast<std::size_t>(n_blk) *
+                    static_cast<std::size_t>(n_gt));
+            Kokkos::View<double*, Mem> wg_tot;
+            WgForceReduceFunctor fr;
             if (!do_forces) {
-                WgPartialFunctor<false> wp;
-                wp.wfrac = f.wfrac;
-                wp.ap = f.ap;
-                wp.g_m = g_m;
-                wp.blk_beg = blk_beg;
-                wp.partial = Kokkos::View<double*, Mem>(
-                    Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("skk_dvh_wg_part")),
-                    static_cast<std::size_t>(2 * n_blk * n_g));
-                wp.n_g = n_g;
-                wp.m_off1 = prob.m_max[1];
-                wp.m_off2 = prob.m_max[2];
-                Kokkos::parallel_for("siesta_kokkos_wg_partial", md, wp);
-                WgReduceFunctor wr;
-                wr.partial = wp.partial;
-                wr.w_tot =
+                wg_tot =
                     Kokkos::View<double*, Mem>("skk_dvh_wg", static_cast<std::size_t>(2 * n_g));
-                wr.n_blk = n_blk;
-                wr.n_g = n_g;
-                Kokkos::parallel_for("siesta_kokkos_wg_reduce", Kokkos::RangePolicy<Exec>(0, n_g),
-                                     wr);
-                Kokkos::fence();
-                times[2] = lap(t);
-                download(wr.w_tot, *w_tot);
             } else {
-                WgPartialFunctor<true> wp;
-                wp.wfrac = f.wfrac;
-                wp.ap = f.ap;
-                wp.upt = f.upt;
-                wp.g_m = g_m;
-                wp.blk_beg = blk_beg;
-                wp.partial = Kokkos::View<double*, Mem>(
-                    Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("skk_dvh_wf_part")),
-                    static_cast<std::size_t>(8 * n_blk * n_g));
-                wp.n_g = n_g;
-                wp.m_off1 = prob.m_max[1];
-                wp.m_off2 = prob.m_max[2];
-                Kokkos::parallel_for("siesta_kokkos_wf_partial", md, wp);
-                WgForceReduceFunctor wr;
-                wr.partial = wp.partial;
-                wr.blk_atom = upload(h_batom, "skk_dvh_blk_atom");
-                wr.w_atom = Kokkos::View<double*, Mem>("skk_dvh_w_atom",
+                fr.blk_atom = upload(h_batom, "skk_dvh_blk_atom");
+                fr.w_atom = Kokkos::View<double*, Mem>("skk_dvh_w_atom",
                                                        static_cast<std::size_t>(2 * n_g * n_atoms));
-                wr.u_beta =
+                fr.u_beta =
                     Kokkos::View<double*, Mem>("skk_dvh_u_beta", static_cast<std::size_t>(6 * n_g));
-                wr.n_blk = n_blk;
-                wr.n_g = n_g;
-                wr.n_atoms = n_atoms;
-                Kokkos::parallel_for("siesta_kokkos_wf_reduce", Kokkos::RangePolicy<Exec>(0, n_g),
-                                     wr);
-                Kokkos::fence();
-                times[2] = lap(t);
-                download(wr.w_atom, forces->w_atom);
-                download(wr.u_beta, forces->u_beta);
+                fr.partial = part;
+                fr.n_blk = n_blk;
+                fr.n_atoms = n_atoms;
+            }
+            // T-7: W_G in groups of up to group_w consecutive m3 (1: one G per job).
+            const int group_w = g_wg_group_width.load();
+            std::vector<int> all_groups; // first G, count
+            if (!do_forces && group_w > 1) {
+                int first = 0;
+                for (std::size_t q = 3; q < h_run.size(); q += 4) {
+                    for (int left = h_run[q]; left > 0; left -= group_w) {
+                        const int c = std::min(group_w, left);
+                        all_groups.insert(all_groups.end(), {first, c});
+                        first += c;
+                    }
+                }
+            }
+            for (int g0 = 0; g0 < n_g; g0 += n_gt) {
+                const int cnt = std::min(n_gt, n_g - g0);
+                const auto md =
+                    Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>, Kokkos::IndexType<std::int64_t>>(
+                        {0, 0}, {n_blk, static_cast<std::int64_t>(cnt)});
+                if (!do_forces) {
+                    if (group_w > 1) {
+                        // Groups of consecutive m3 clipped to this tile (T-7).
+                        std::vector<int> h_grp;
+                        for (std::size_t q = 0; q < all_groups.size(); q += 2) {
+                            const int lo = std::max(all_groups[q], g0);
+                            const int hi = std::min(all_groups[q] + all_groups[q + 1], g0 + cnt);
+                            if (lo < hi) {
+                                h_grp.insert(h_grp.end(), {lo, hi - lo});
+                            }
+                        }
+                        const auto mdg = Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>,
+                                                               Kokkos::IndexType<std::int64_t>>(
+                            {0, 0}, {n_blk, static_cast<std::int64_t>(h_grp.size() / 2)});
+                        const auto grp = upload(h_grp, "skk_dvh_wg_groups");
+                        const auto launch = [&](auto wc) {
+                            WgPartialGroupedFunctor<decltype(wc)::value> wp;
+                            wp.wfrac = f.wfrac;
+                            wp.ap = f.ap;
+                            wp.g_m = g_m;
+                            wp.blk_beg = blk_beg;
+                            wp.groups = grp;
+                            wp.partial = part;
+                            wp.g0 = g0;
+                            wp.n_gt = cnt;
+                            wp.m_off1 = prob.m_max[1];
+                            wp.m_off2 = prob.m_max[2];
+                            Kokkos::parallel_for("siesta_kokkos_wg_partial", mdg, wp);
+                        };
+                        if (group_w == 2) {
+                            launch(std::integral_constant<int, 2>{});
+                        } else if (group_w == 4) {
+                            launch(std::integral_constant<int, 4>{});
+                        } else {
+                            launch(std::integral_constant<int, 6>{});
+                        }
+                    } else {
+                        WgPartialFunctor<false> wp;
+                        wp.wfrac = f.wfrac;
+                        wp.ap = f.ap;
+                        wp.g_m = g_m;
+                        wp.blk_beg = blk_beg;
+                        wp.partial = part;
+                        wp.g0 = g0;
+                        wp.n_gt = cnt;
+                        wp.m_off1 = prob.m_max[1];
+                        wp.m_off2 = prob.m_max[2];
+                        Kokkos::parallel_for("siesta_kokkos_wg_partial", md, wp);
+                    }
+                    WgReduceFunctor wr;
+                    wr.partial = part;
+                    wr.w_tot = wg_tot;
+                    wr.n_blk = n_blk;
+                    wr.g0 = g0;
+                    wr.n_gt = cnt;
+                    Kokkos::parallel_for("siesta_kokkos_wg_reduce",
+                                         Kokkos::RangePolicy<Exec>(0, cnt), wr);
+                } else {
+                    WgPartialFunctor<true> wp;
+                    wp.wfrac = f.wfrac;
+                    wp.ap = f.ap;
+                    wp.upt = f.upt;
+                    wp.g_m = g_m;
+                    wp.blk_beg = blk_beg;
+                    wp.partial = part;
+                    wp.g0 = g0;
+                    wp.n_gt = cnt;
+                    wp.m_off1 = prob.m_max[1];
+                    wp.m_off2 = prob.m_max[2];
+                    Kokkos::parallel_for("siesta_kokkos_wf_partial", md, wp);
+                    fr.g0 = g0;
+                    fr.n_gt = cnt;
+                    Kokkos::parallel_for("siesta_kokkos_wf_reduce",
+                                         Kokkos::RangePolicy<Exec>(0, cnt), fr);
+                }
+            }
+            Kokkos::fence();
+            times[2] = lap(t);
+            if (!do_forces) {
+                download(wg_tot, *w_tot);
+            } else {
+                download(fr.w_atom, forces->w_atom);
+                download(fr.u_beta, forces->u_beta);
             }
         }
         times[3] += lap(t);
@@ -691,3 +894,26 @@ std::array<double, 4> dvh_points_device(const DevicePointProblem& prob,
 }
 
 } // namespace siesta_kokkos::hartree::detail
+
+namespace siesta_kokkos::hartree {
+
+void set_device_wg_scratch_bytes(std::size_t bytes) noexcept {
+    detail::g_wg_scratch_bytes.store(bytes > 0 ? bytes : kDefaultDeviceWgScratchBytes);
+}
+
+std::size_t device_wg_scratch_bytes() noexcept {
+    return detail::g_wg_scratch_bytes.load();
+}
+
+void set_device_wg_group_width(int width) {
+    if (width != 1 && width != 2 && width != 4 && width != 6) {
+        throw std::invalid_argument("W_G group width must be 1, 2, 4 or 6.");
+    }
+    detail::g_wg_group_width.store(width);
+}
+
+int device_wg_group_width() noexcept {
+    return detail::g_wg_group_width.load();
+}
+
+} // namespace siesta_kokkos::hartree

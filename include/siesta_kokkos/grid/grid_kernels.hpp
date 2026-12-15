@@ -308,6 +308,9 @@ void expand_batch_edges(const GridEvalContext& ctx, const BeckeGrid& grid,
  * @param stream_chunk_batches Explicit batches per streaming chunk (`0` selects automatically).
  * @param device_kernels Also upload the cached orbitals and edge tables for the device density
  *        and potential-matrix kernels (ignored when the orbitals are streamed).
+ * @param device_reserve_bytes Device memory other stages need while the orbital copy is resident
+ *        (Hartree W_G scratch, dense eigensolver buffers; review T-9): the copy is made only if it
+ *        fits next to them.
  * @return Populated \c GridEvalContext.
  *
  * @par Invariants
@@ -316,11 +319,13 @@ void expand_batch_edges(const GridEvalContext& ctx, const BeckeGrid& grid,
  * @par SIESTA/AE Mapping
  * Pre-SCF batch preparation pass replacing per-step \c rhoofd / \c vmat setup.
  */
-[[nodiscard]] GridEvalContext build_grid_eval_context(
-    const core::Structure& structure, const std::vector<core::SpeciesData>& species,
-    const core::BasisData& basis, const core::SparsePattern& pattern, const BeckeGrid& grid,
-    std::size_t max_cache_bytes = 1024ULL * 1024ULL * 1024ULL, bool force_pinned_streaming = false,
-    int stream_chunk_batches = 0, bool device_kernels = false);
+[[nodiscard]] GridEvalContext
+build_grid_eval_context(const core::Structure& structure,
+                        const std::vector<core::SpeciesData>& species, const core::BasisData& basis,
+                        const core::SparsePattern& pattern, const BeckeGrid& grid,
+                        std::size_t max_cache_bytes = 1024ULL * 1024ULL * 1024ULL,
+                        bool force_pinned_streaming = false, int stream_chunk_batches = 0,
+                        bool device_kernels = false, std::size_t device_reserve_bytes = 0);
 
 /**
  * @brief Automatic grid-orbital cache budget (D-030): a quarter of the memory this process may

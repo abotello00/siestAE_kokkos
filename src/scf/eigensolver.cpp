@@ -10,6 +10,9 @@
 #include "siesta_kokkos/core/kokkos_ctx.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <exception>
@@ -131,9 +134,23 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
     }
 }
 
+/// Adds the time since construction to the Dense eigen stage (T-6).
+struct DenseTimer {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    DenseTimer() = default;
+    DenseTimer(const DenseTimer&) = delete;
+    DenseTimer& operator=(const DenseTimer&) = delete;
+    ~DenseTimer() {
+        detail::add_eigen_time(
+            detail::EigenStage::Dense,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+};
+
 /// Eigen-decomposition on the device (cuSOLVER) when \p device, else LAPACK; eigenvalues only
 /// (\p a destroyed) unless \p vectors.
 void dense_eig(int n, double* a, std::vector<double>& w, bool device, bool vectors = true) {
+    const DenseTimer timer;
     if (!device) {
         lapack_dsyevd(n, a, w, vectors);
         return;
@@ -144,6 +161,7 @@ void dense_eig(int n, double* a, std::vector<double>& w, bool device, bool vecto
 
 void dense_eig(int n, std::complex<double>* a, std::vector<double>& w, bool device,
                bool vectors = true) {
+    const DenseTimer timer;
     if (!device) {
         lapack_zheevd(n, a, w, vectors);
         return;
@@ -1784,6 +1802,31 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
     }
 
     return res;
+}
+
+namespace {
+/// Process-wide stage clocks of the dense eigen-decompositions (T-6), in seconds.
+std::array<std::atomic<double>, 5> g_eigen_times{};
+} // namespace
+
+void detail::add_eigen_time(detail::EigenStage stage, double seconds) noexcept {
+    auto& slot = g_eigen_times[static_cast<std::size_t>(stage)];
+    double cur = slot.load(std::memory_order_relaxed);
+    while (!slot.compare_exchange_weak(cur, cur + seconds, std::memory_order_relaxed)) {
+    }
+}
+
+EigenStageTimes eigen_stage_times() noexcept {
+    const auto get = [](detail::EigenStage s) {
+        return g_eigen_times[static_cast<std::size_t>(s)].load(std::memory_order_relaxed);
+    };
+    EigenStageTimes t;
+    t.dense_s = get(detail::EigenStage::Dense);
+    t.device_alloc_s = get(detail::EigenStage::DeviceAlloc);
+    t.device_h2d_s = get(detail::EigenStage::DeviceH2D);
+    t.device_solve_s = get(detail::EigenStage::DeviceSolve);
+    t.device_d2h_s = get(detail::EigenStage::DeviceD2H);
+    return t;
 }
 
 } // namespace siesta_kokkos::scf

@@ -37,6 +37,7 @@
 #include "siesta_kokkos/grid/becke_grid.hpp"
 
 #include <array>
+#include <cstddef>
 #include <vector>
 
 namespace siesta_kokkos::hartree {
@@ -176,6 +177,38 @@ struct MultipoleSymmetryMap {
  * @return Whether the device Hartree kernels are selected.
  */
 [[nodiscard]] bool hartree_uses_device_kernels(const core::SCFConfig& config);
+
+/// Default device memory budget of the reciprocal-space W_G partial sums (review T-9).
+inline constexpr std::size_t kDefaultDeviceWgScratchBytes = std::size_t{256} << 20;
+
+/**
+ * @brief Set the device memory budget of the W_G partial sums of the device Hartree path.
+ *
+ * The G vectors are processed in tiles so that the per-block partials (16 bytes per block and G,
+ * 64 with forces) stay within it; the reduction order per G does not depend on the tiling. Zero
+ * restores \c kDefaultDeviceWgScratchBytes. Process-wide (tests use small budgets).
+ *
+ * @param bytes Budget in bytes.
+ */
+void set_device_wg_scratch_bytes(std::size_t bytes) noexcept;
+
+/// Current W_G scratch budget in bytes (\c set_device_wg_scratch_bytes).
+[[nodiscard]] std::size_t device_wg_scratch_bytes() noexcept;
+
+/**
+ * @brief Number of consecutive G (same m1, m2) per W_G job of the device Hartree path (T-7).
+ *
+ * 1 (default) evaluates sin/cos per point and G; 2, 4 or 6 evaluate one phase per point and
+ * group and advance it by complex multiplication (fewer transcendentals, more registers per job).
+ * Values agree to rounding, not bitwise. Process-wide; the engine reads
+ * \c SIESTA_KOKKOS_WG_GROUP_WIDTH.
+ *
+ * @param width 1, 2, 4 or 6; throws \c std::invalid_argument otherwise.
+ */
+void set_device_wg_group_width(int width);
+
+/// Current W_G group width (\c set_device_wg_group_width).
+[[nodiscard]] int device_wg_group_width() noexcept;
 
 /**
  * @brief Compute 3D periodic point-charge Ewald energy, analytical forces, and virial stress.

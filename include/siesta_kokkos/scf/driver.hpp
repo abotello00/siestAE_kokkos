@@ -135,6 +135,14 @@ struct SCFProfileTimings {
     /// Geometry-independent part of \c neighbor_two_center_s: shell Hankel transforms, pair
     /// splines, one-centre integrals (review T-2).
     double two_center_setup_s = 0.0;
+    /// Dense eigen-decomposition stages after \c prepare() (\c EigenStageTimes; review T-6):
+    /// time inside syevd/heevd (thread-summed when (spin, k) solves run in parallel) and the
+    /// cuSOLVER buffer setup, upload, solve and download.
+    double eigen_dense_s = 0.0;
+    double eigen_device_alloc_s = 0.0; ///< See \c eigen_dense_s.
+    double eigen_device_h2d_s = 0.0;   ///< See \c eigen_dense_s.
+    double eigen_device_solve_s = 0.0; ///< See \c eigen_dense_s.
+    double eigen_device_d2h_s = 0.0;   ///< See \c eigen_dense_s.
     /// Cross-space Device-to-Host copies recorded inside SCF loop (`-1` when audit disabled).
     std::int64_t scf_device_to_host_copies = -1;
     /// Total Kokkos \c deep_copy calls recorded inside SCF loop (`-1` when audit disabled).
