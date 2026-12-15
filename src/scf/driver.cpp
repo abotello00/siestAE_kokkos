@@ -481,7 +481,16 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     LapackEigenSolver eigensolver;
     eigensolver.set_backend(eff_cfg.eigen_backend);
     eigensolver.set_compute_edm(options.compute_forces_stress || options.keep_edm);
+    if (eff_cfg.nspin == 4 || eff_cfg.nspin == 8) {
+        eigensolver.set_device_factor(false); // the device generalized solve is collinear only
+    }
     eigensolver.prepare(structure, basis, pattern, tc_der.overlap, kgrid);
+    const auto device_factor_used = [&eigensolver] {
+        const auto& pks = eigensolver.prepared_overlaps();
+        return !pks.empty() && pks.front().device_factor;
+    };
+    prof.eigen_device_factor = device_factor_used();
+    prof.eigen_parallel_k = eigensolver.parallel_k();
     const EigenStageTimes eig_t0 = eigen_stage_times(); // dense eigen stages of this run (T-6)
     // On the solved dimension: the valence one with a frozen core (T-5).
     prof.eigen_on_device =
@@ -756,7 +765,19 @@ SCFRunResult SCFDriver::run_with_species(const core::Structure& structure,
     auto solve_sym_dm = [&](const std::vector<double>& h_cur, double temp_k,
                             bool record_timings = true) -> EigenSolveResult {
         auto tk = Clock::now();
-        EigenSolveResult res = eigensolver.solve(h_cur, nspin, n_electrons, temp_k);
+        EigenSolveResult res;
+        try {
+            res = eigensolver.solve(h_cur, nspin, n_electrons, temp_k);
+        } catch (const OverlapFactorError& e) {
+            // S(k) not positive definite on the device: host factor (Cholesky, Lowdin fallback)
+            // from here on.
+            std::cerr << "siesta_kokkos: warning: " << e.what()
+                      << "; the overlap is factored on the host\n";
+            eigensolver.set_device_factor(false);
+            eigensolver.prepare_kpoints(kgrid);
+            prof.eigen_device_factor = false;
+            res = eigensolver.solve(h_cur, nspin, n_electrons, temp_k);
+        }
         if (record_timings) {
             prof.scf_eigensolve_s += elapsed_s(tk);
         }

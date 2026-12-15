@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1940,6 +1941,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
 namespace {
 /// Process-wide stage clocks of the dense eigen-decompositions (T-6), in seconds.
 std::array<std::atomic<double>, 8> g_eigen_times{};
+std::atomic<int> g_eigen_route{static_cast<int>(EigenRoute::Both)};
 } // namespace
 
 void detail::add_eigen_time(detail::EigenStage stage, double seconds) noexcept {
@@ -1947,6 +1949,39 @@ void detail::add_eigen_time(detail::EigenStage stage, double seconds) noexcept {
     double cur = slot.load(std::memory_order_relaxed);
     while (!slot.compare_exchange_weak(cur, cur + seconds, std::memory_order_relaxed)) {
     }
+}
+
+void set_default_eigen_route(EigenRoute route) noexcept {
+    g_eigen_route.store(static_cast<int>(route));
+}
+
+EigenRoute default_eigen_route() noexcept {
+    return static_cast<EigenRoute>(g_eigen_route.load());
+}
+
+EigenRoute parse_eigen_route(std::string_view name) {
+    for (const EigenRoute r :
+         {EigenRoute::Base, EigenRoute::Cpu, EigenRoute::Gpu, EigenRoute::Both}) {
+        if (name == eigen_route_name(r)) {
+            return r;
+        }
+    }
+    throw std::invalid_argument("eigen route must be base, cpu, gpu or both (got \"" +
+                                std::string(name) + "\").");
+}
+
+const char* eigen_route_name(EigenRoute route) noexcept {
+    switch (route) {
+    case EigenRoute::Base:
+        return "base";
+    case EigenRoute::Cpu:
+        return "cpu";
+    case EigenRoute::Gpu:
+        return "gpu";
+    case EigenRoute::Both:
+        return "both";
+    }
+    return "both";
 }
 
 EigenStageTimes eigen_stage_times() noexcept {

@@ -702,18 +702,11 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
 
     siesta_kokkos::scf::LapackEigenSolver solver;
     solver.set_backend(config.eigen_backend); // S-4: the SCF's eigensolver backend, not Auto
-    // Band-stage route (comparison of the host and device generalized solves): "base", "cpu"
-    // (k-parallel host factor and reduction overlapping the device solves), "gpu" (cuSOLVER
-    // sygvd/hegvd per k-point, collinear only), "both".
-    std::string route = "base";
-    if (const char* r = std::getenv("SIESTA_KOKKOS_BAND_ROUTE"); r != nullptr && *r) {
-        route = r;
+    // Route from the process default (SIESTA_KOKKOS_EIGEN_ROUTE); the device generalized solve
+    // is collinear only.
+    if (is_nc) {
+        solver.set_device_factor(false);
     }
-    if (route != "base" && route != "cpu" && route != "gpu" && route != "both") {
-        throw std::invalid_argument("SIESTA_KOKKOS_BAND_ROUTE must be base, cpu, gpu or both.");
-    }
-    solver.set_parallel_k(route == "cpu" || route == "both");
-    solver.set_device_factor(!is_nc && (route == "gpu" || route == "both"));
     const auto eig_t0 = siesta_kokkos::scf::eigen_stage_times();
     const auto t_bands = std::chrono::steady_clock::now();
     double prepare_s = 0.0;
@@ -774,7 +767,12 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
                         {"device_d2h", eig_t1.device_d2h_s - eig_t0.device_d2h_s},
                         {"assemble", eig_t1.assemble_s - eig_t0.assemble_s},
                         {"reduce", eig_t1.reduce_s - eig_t0.reduce_s}};
-    bands["route"] = route;
+    bands["route"] =
+        siesta_kokkos::scf::eigen_route_name(siesta_kokkos::scf::default_eigen_route());
+    bands["device_factor"] = solver.device_factor() && host_fallbacks == 0 &&
+                             !solver.prepared_overlaps().empty() &&
+                             solver.prepared_overlaps().front().device_factor;
+    bands["parallel_k"] = solver.parallel_k();
     bands["device_factor_host_fallbacks"] = host_fallbacks;
     return bands;
 }
@@ -1035,13 +1033,20 @@ int run_scf_case(const std::string& case_path, const CLIScfFlags& flags) {
         {"eigen",
          {{"requested", backend_name(cfg.eigen_backend)},
           {"on_device", prof.eigen_on_device},
-          {"solver", prof.eigen_on_device ? "cuSOLVER" : "LAPACK"}}},
+          {"solver", prof.eigen_on_device ? "cuSOLVER" : "LAPACK"},
+          {"route",
+           siesta_kokkos::scf::eigen_route_name(siesta_kokkos::scf::default_eigen_route())},
+          {"device_factor", prof.eigen_device_factor},
+          {"parallel_k", prof.eigen_parallel_k}}},
     };
     if (out.contains("bands")) {
         const bool b_dev = out["bands"]["eigen_on_device"].get<bool>();
         out["backends"]["bands_eigen"] = {{"requested", backend_name(cfg.eigen_backend)},
                                           {"on_device", b_dev},
-                                          {"solver", b_dev ? "cuSOLVER" : "LAPACK"}};
+                                          {"solver", b_dev ? "cuSOLVER" : "LAPACK"},
+                                          {"route", out["bands"]["route"]},
+                                          {"device_factor", out["bands"]["device_factor"]},
+                                          {"parallel_k", out["bands"]["parallel_k"]}};
     }
     if (flags.profile_scf || flags.audit_transfers) {
         out["n_grid_batches"] = res.grid.batch_plan.n_batches;
@@ -1278,6 +1283,11 @@ int main(int argc, char** argv) {
         // Experimental W_G group width of the device Hartree path (review T-7), for benchmarks.
         if (const char* w = std::getenv("SIESTA_KOKKOS_WG_GROUP_WIDTH"); w != nullptr && *w) {
             siesta_kokkos::hartree::set_device_wg_group_width(std::stoi(w));
+        }
+        // Route of the generalized eigenproblems (default "both"; "base" for the plain host
+        // Cholesky path), SCF and band stages.
+        if (const char* r = std::getenv("SIESTA_KOKKOS_EIGEN_ROUTE"); r != nullptr && *r) {
+            siesta_kokkos::scf::set_default_eigen_route(siesta_kokkos::scf::parse_eigen_route(r));
         }
 
         if (argc < 2) {

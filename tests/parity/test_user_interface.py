@@ -531,7 +531,14 @@ def test_backends_reported_and_device_fallback_visible(tmp_path: Path) -> None:
     assert "WARNING: engine: eigen_backend" in out.getvalue() and "Backends: hartree host" in out.getvalue()
     with pytest.warns(sk.EngineWarning, match="using LAPACK"):
         dev = calc.with_settings(eigen_backend="device").run(threads=2)
-    assert dev.backends["eigen"] == {"requested": "device", "on_device": False, "solver": "LAPACK"}
+    assert dev.backends["eigen"] == {
+        "requested": "device",
+        "on_device": False,
+        "solver": "LAPACK",
+        "route": "both",
+        "device_factor": False,
+        "parallel_k": True,
+    }
 
 
 @needs_engine

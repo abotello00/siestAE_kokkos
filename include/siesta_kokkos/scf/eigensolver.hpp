@@ -41,6 +41,7 @@
 #include <array>
 #include <complex>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace siesta_kokkos::scf {
@@ -236,6 +237,27 @@ struct PreparedKOverlap {
  * @par SIESTA/AE Mapping
  * Implements SIESTA generalized KS solver + jsiesta real Gamma/zone-boundary optimization.
  */
+/// Route of the generalized eigenproblems (SCF and band stages): \c Base host Cholesky factor and
+/// host triangular solves around the dense eigensolver; \c Cpu adds k-parallel host work
+/// (\c LapackEigenSolver::set_parallel_k); \c Gpu solves \f$H x = \varepsilon S x\f$ on the device
+/// (\c LapackEigenSolver::set_device_factor); \c Both combines them. The GPU part is inactive where
+/// the dense problems stay on LAPACK, so \c Both acts as \c Cpu on host-only runs.
+enum class EigenRoute { Base, Cpu, Gpu, Both };
+
+/// Process-wide route new \c LapackEigenSolver objects start from (default \c Both: on H100,
+/// Si-64 DZP with 200 band k-points, 24.3 s -> 5.0 s on the device and 44.9 s -> 18.5 s with the
+/// host eigensolver). The engine sets it from \c SIESTA_KOKKOS_EIGEN_ROUTE.
+void set_default_eigen_route(EigenRoute route) noexcept;
+
+/// Current process-wide default route (\c set_default_eigen_route).
+[[nodiscard]] EigenRoute default_eigen_route() noexcept;
+
+/// Parses "base", "cpu", "gpu" or "both"; throws \c std::invalid_argument otherwise.
+[[nodiscard]] EigenRoute parse_eigen_route(std::string_view name);
+
+/// Lower-case name of \p route ("base", "cpu", "gpu", "both").
+[[nodiscard]] const char* eigen_route_name(EigenRoute route) noexcept;
+
 class LapackEigenSolver : public core::IEigenSolver {
 public:
     /// Return active linear-algebra backend identifier.
@@ -350,20 +372,26 @@ public:
     /// Cholesky of its reduced valence overlap.
     void set_force_lowdin(bool on) noexcept { force_lowdin_ = on; }
 
-    /// Device-factor mode (default false; next \c prepare_kpoints()): keep S(k) dense and solve
+    /// Device-factor mode (default from \c default_eigen_route(): on for \c Gpu and \c Both; next
+    /// \c prepare_kpoints()): keep S(k) dense and solve
     /// \f$H x = \varepsilon S x\f$ with cuSOLVER sygvd/hegvd per k-point (factorization, reduction
     /// and eigensolver on the GPU) instead of a host Cholesky factor and host triangular solves.
     /// Only for collinear runs without a frozen core on builds with cuSOLVER where the dense
     /// problems go to the device; otherwise ignored. A non-positive-definite S(k) throws
-    /// \c OverlapFactorError (redo on the host). For GPU band stages.
+    /// \c OverlapFactorError (redo on the host). Callers turn it off for non-collinear spin.
     void set_device_factor(bool on) noexcept { device_factor_ = on; }
 
-    /// k-parallel host work for large problems (default false): factor the k-points of
+    /// k-parallel host work for large problems (default from \c default_eigen_route(): on for
+    /// \c Cpu and \c Both): factor the k-points of
     /// \c prepare_kpoints() concurrently with one LAPACK thread each when there are at least as
     /// many k-points as the threaded LAPACK would use (scratch within 2 GiB), and with device
     /// eigensolves run the per-(spin, k) host work (assembly, reduction) in host worker threads
-    /// while other k-points use the GPU (device calls serialized). For band stages.
+    /// while other k-points use the GPU (device calls serialized).
     void set_parallel_k(bool on) noexcept { parallel_k_ = on; }
+
+    /// Current \c set_device_factor() and \c set_parallel_k() settings.
+    [[nodiscard]] bool device_factor() const noexcept { return device_factor_; }
+    [[nodiscard]] bool parallel_k() const noexcept { return parallel_k_; }
 
     /// Smallest problem dimension diagonalised on the GPU under \c EigenBackend::Auto.
     static constexpr int kDeviceEigenMinDim = 1024;
@@ -416,9 +444,11 @@ private:
     bool force_lowdin_ = false;
     bool compute_edm_ = true;
     bool is_prepared_ = false;
-    bool has_system_ = false;    ///< Geometry, pattern and overlap set by prepare() (T-4).
-    bool device_factor_ = false; ///< set_device_factor()
-    bool parallel_k_ = false;    ///< set_parallel_k()
+    bool has_system_ = false; ///< Geometry, pattern and overlap set by prepare() (T-4).
+    bool device_factor_ = default_eigen_route() == EigenRoute::Gpu ||
+                          default_eigen_route() == EigenRoute::Both; ///< set_device_factor()
+    bool parallel_k_ = default_eigen_route() == EigenRoute::Cpu ||
+                       default_eigen_route() == EigenRoute::Both; ///< set_parallel_k()
     core::Structure structure_;
     core::BasisData basis_;
     core::SparsePattern pattern_;

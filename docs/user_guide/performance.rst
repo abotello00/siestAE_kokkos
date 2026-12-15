@@ -114,8 +114,25 @@ warns; the warning reaches Python as an :class:`~siesta_kokkos.runner.EngineWarn
 ``SIESTA_KOKKOS_WG_GROUP_WIDTH`` (1, 2, 4 or 6; default 6) sets how many consecutive reciprocal vectors one
 device job of the periodic Hartree adjoint (W_G) handles; 1 evaluates every phase directly and serves as the
 reference (results agree to about 1e-11 Ha). With ``--profile-scf`` the band stage reports ``bands.stage_s``
-(overlap preparation, time in the dense eigensolver, cuSOLVER copies and solve) and the profile the
-``eigen_*_s`` stages of the SCF.
+(overlap preparation, Bloch assembly, triangular solves, time in the dense eigensolver, cuSOLVER copies and
+solve; with k-points in parallel these are summed over threads) and the profile the ``eigen_*_s`` stages of
+the SCF.
+
+``SIESTA_KOKKOS_EIGEN_ROUTE`` chooses how the generalized eigenproblems of the SCF and the band stage are
+solved:
+
+- ``base``: host Cholesky factor of S(k) and host triangular solves around the dense eigensolver;
+- ``cpu``: the same, but large problems are factored and reduced one k-point per thread (single-threaded
+  LAPACK), and with cuSOLVER the host work of one k-point overlaps the GPU solve of another;
+- ``gpu``: S(k) stays dense and cuSOLVER solves the generalized problem (``sygvd``/``hegvd``) on the GPU,
+  for collinear runs without a frozen core whose dense problems go to the device;
+- ``both`` (default): ``cpu`` and ``gpu`` together. On host-only runs it acts as ``cpu``.
+
+If S(k) is not positive definite on the GPU the engine warns and factors it on the host. ``backends.eigen``
+and ``backends.bands_eigen`` report ``route``, ``device_factor`` and ``parallel_k``. On an H100 (16 host
+threads), Si-64 DZP with 200 band k-points, the band stage takes 24.3 s with ``base``, 18.4 s with ``cpu``,
+9.8 s with ``gpu`` and 5.0 s with ``both``; with the host eigensolver, 44.9 s (``base``) and 18.5 s (``cpu``).
+Eigenvalues agree within 1e-12 Ha.
 
 Measured on a Snellius H100 node, CUDA build, 18 Zen 4 host cores; Si-64, SZ, Gamma, **no symmetry**, 11 SCF
 iterations, one single point with forces and stress (``docs/design/bench_hartree_device.py``, D-028, D-029,

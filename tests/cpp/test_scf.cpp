@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -435,6 +437,28 @@ TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solv
     kg.weights.assign(kg.k_frac.size(), 0.25);
     const double n_el = 16.0 * 14.0;
 
+    // Process-wide default route: "both" (k-parallel host work, device generalized solve where
+    // the dense problems go to the GPU); "base" restores the plain host Cholesky path.
+    REQUIRE(default_eigen_route() == EigenRoute::Both);
+    {
+        const LapackEigenSolver def;
+        REQUIRE((def.parallel_k() && def.device_factor()));
+    }
+    REQUIRE(parse_eigen_route("cpu") == EigenRoute::Cpu);
+    REQUIRE(std::string(eigen_route_name(parse_eigen_route("gpu"))) == "gpu");
+    REQUIRE_THROWS_AS(parse_eigen_route("fast"), std::invalid_argument);
+    set_default_eigen_route(EigenRoute::Base);
+    {
+        const LapackEigenSolver plain;
+        REQUIRE((!plain.parallel_k() && !plain.device_factor()));
+    }
+    set_default_eigen_route(EigenRoute::Cpu);
+    {
+        const LapackEigenSolver cpu;
+        REQUIRE((cpu.parallel_k() && !cpu.device_factor()));
+    }
+    set_default_eigen_route(EigenRoute::Both);
+
     const auto max_diff = [](const std::vector<double>& x, const std::vector<double>& y) {
         REQUIRE(x.size() == y.size());
         double d = 0.0;
@@ -447,6 +471,8 @@ TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solv
         const int nspin = h == &h1 ? 1 : 2;
         LapackEigenSolver base;
         base.set_backend(EigenBackend::Host);
+        base.set_parallel_k(false);
+        base.set_device_factor(false);
         base.prepare(si, basis, pat, st_res.overlap, kg);
         const auto ev0 = base.eigenvalues(*h, nspin);
         const auto sol0 = base.solve(*h, nspin, n_el, 300.0);

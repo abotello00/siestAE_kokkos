@@ -163,6 +163,11 @@ struct SCFProfileTimings {
     bool grid_device_kernels = false;
     /// Whether the dense eigen-decompositions ran on the device (cuSOLVER).
     bool eigen_on_device = false;
+    /// Generalized eigenproblems solved on the device with dense S(k) (cuSOLVER sygvd/hegvd, the
+    /// \c Gpu / \c Both routes); false after a fallback to the host factor.
+    bool eigen_device_factor = false;
+    /// k-parallel host work of the eigensolver (\c Cpu / \c Both routes).
+    bool eigen_parallel_k = false;
     /// Whether the Hartree point loops ran on an accelerator (device implementation on a build
     /// with a device execution space, T-1).
     bool hartree_on_device = false;
