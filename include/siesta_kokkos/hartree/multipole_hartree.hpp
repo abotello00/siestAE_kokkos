@@ -178,6 +178,9 @@ struct MultipoleSymmetryMap {
  */
 [[nodiscard]] bool hartree_uses_device_kernels(const core::SCFConfig& config);
 
+/// Default number of consecutive G per W_G job of the device Hartree path (review T-7).
+inline constexpr int kDefaultDeviceWgGroupWidth = 6;
+
 /// Default device memory budget of the reciprocal-space W_G partial sums (review T-9).
 inline constexpr std::size_t kDefaultDeviceWgScratchBytes = std::size_t{256} << 20;
 
@@ -198,10 +201,11 @@ void set_device_wg_scratch_bytes(std::size_t bytes) noexcept;
 /**
  * @brief Number of consecutive G (same m1, m2) per W_G job of the device Hartree path (T-7).
  *
- * 1 (default) evaluates sin/cos per point and G; 2, 4 or 6 evaluate one phase per point and
- * group and advance it by complex multiplication (fewer transcendentals, more registers per job).
+ * 1 evaluates sin/cos per point and G; 2, 4 or 6 (default, \c kDefaultDeviceWgGroupWidth)
+ * evaluate one phase per point and group and advance it by complex multiplication (fewer
+ * transcendentals, more registers per job; H100 Si-64 DZP: W_G 3.6x faster at 6 than at 1).
  * Values agree to rounding, not bitwise. Process-wide; the engine reads
- * \c SIESTA_KOKKOS_WG_GROUP_WIDTH.
+ * \c SIESTA_KOKKOS_WG_GROUP_WIDTH (1 gives the per-G reference).
  *
  * @param width 1, 2, 4 or 6; throws \c std::invalid_argument otherwise.
  */

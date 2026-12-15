@@ -111,6 +111,12 @@ warns; the warning reaches Python as an :class:`~siesta_kokkos.runner.EngineWarn
 ``Results.engine_warnings`` and the CLI's standard error. Do not take timings of a CPU build with
 ``device`` requested as GPU results.
 
+``SIESTA_KOKKOS_WG_GROUP_WIDTH`` (1, 2, 4 or 6; default 6) sets how many consecutive reciprocal vectors one
+device job of the periodic Hartree adjoint (W_G) handles; 1 evaluates every phase directly and serves as the
+reference (results agree to about 1e-11 Ha). With ``--profile-scf`` the band stage reports ``bands.stage_s``
+(overlap preparation, time in the dense eigensolver, cuSOLVER copies and solve) and the profile the
+``eigen_*_s`` stages of the SCF.
+
 Measured on a Snellius H100 node, CUDA build, 18 Zen 4 host cores; Si-64, SZ, Gamma, **no symmetry**, 11 SCF
 iterations, one single point with forces and stress (``docs/design/bench_hartree_device.py``, D-028, D-029,
 D-030). "Host only" keeps everything on the 18 cores (orbitals streamed):

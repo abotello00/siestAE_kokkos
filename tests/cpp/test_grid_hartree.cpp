@@ -802,8 +802,10 @@ TEST_CASE("Device Hartree point loops reproduce the host backend", "[hartree][de
             REQUIRE(std::abs(d_tiled.delta_vh_sym_grid[p] - d.delta_vh_sym_grid[p]) <=
                     1.0e-11 * std::max(1.0, std::abs(d.delta_vh_sym_grid[p])));
         }
-        // Grouped W_G (T-7; phases advanced by rotation), also with groups clipped at tiles.
-        for (const int w : {2, 4, 6}) {
+        // Grouped W_G (T-7; phases advanced by rotation, default 6) against one G per job,
+        // also with groups clipped at tiles.
+        REQUIRE(device_wg_group_width() == kDefaultDeviceWgGroupWidth);
+        for (const int w : {1, 2, 4}) {
             set_device_wg_group_width(w);
             const auto dg = hartree.evaluate(st, grid, rho_tot, cfg, 0.0, &free0, true);
             for (std::size_t p = 0; p < d.delta_vh_sym_grid.size(); ++p) {
@@ -811,7 +813,7 @@ TEST_CASE("Device Hartree point loops reproduce the host backend", "[hartree][de
                         1.0e-11 * std::max(1.0, std::abs(d.delta_vh_sym_grid[p])));
             }
         }
-        set_device_wg_group_width(1);
+        set_device_wg_group_width(kDefaultDeviceWgGroupWidth);
         set_device_wg_scratch_bytes(0);
         REQUIRE_THROWS_AS(set_device_wg_group_width(3), std::invalid_argument);
         const double e_scale = std::max(1.0, std::abs(h.e_hartree_delta_ha));

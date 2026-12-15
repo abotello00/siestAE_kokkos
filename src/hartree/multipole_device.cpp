@@ -106,11 +106,7 @@ template <int LC, bool Periodic, bool HasAdj, bool Forces> struct DvhPointFuncto
     Kokkos::Array<double, 9> cell{};
     Kokkos::Array<double, 9> rec{};
 
-    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p) const { eval(p, nullptr); }
-
-    /// One point; with forces the raw virial goes to \p st_acc when given (reduction, T-10),
-    /// else atomically to st_out.
-    KOKKOS_INLINE_FUNCTION void eval(const std::int64_t p, double* st_acc) const {
+    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p) const {
         const double rx = xyz(3 * p + 0);
         const double ry = xyz(3 * p + 1);
         const double rz = xyz(3 * p + 2);
@@ -218,14 +214,8 @@ template <int LC, bool Periodic, bool HasAdj, bool Forces> struct DvhPointFuncto
             for (int c = 0; c < 3; ++c) {
                 Kokkos::atomic_add(&f_out(3 * o + c), fo[c]);
             }
-            if (st_acc != nullptr) {
-                for (int k = 0; k < 9; ++k) {
-                    st_acc[k] += st[k];
-                }
-            } else {
-                for (int k = 0; k < 9; ++k) {
-                    Kokkos::atomic_add(&st_out(k), st[k]);
-                }
+            for (int k = 0; k < 9; ++k) {
+                Kokkos::atomic_add(&st_out(k), st[k]);
             }
         }
 
@@ -423,66 +413,19 @@ struct WgForceReduceFunctor {
     }
 };
 
-/// Force path with the raw virial summed by a Kokkos array reduction (9 entries) instead of nine
-/// global atomics per point (review T-10).
-template <class F> struct StressReduce {
-    using value_type = double[];
-    using size_type = unsigned;
-    F f;
-    unsigned value_count = 9;
-
-    KOKKOS_INLINE_FUNCTION void operator()(const std::int64_t p, value_type st) const {
-        f.eval(p, st);
-    }
-    KOKKOS_INLINE_FUNCTION void init(value_type st) const {
-        for (unsigned k = 0; k < 9; ++k) {
-            st[k] = 0.0;
-        }
-    }
-    KOKKOS_INLINE_FUNCTION void join(value_type dst, const value_type src) const {
-        for (unsigned k = 0; k < 9; ++k) {
-            dst[k] += src[k];
-        }
-    }
-};
-
-/// Whether the force path reduces the virial (T-10 trial; SIESTA_KOKKOS_DVH_STRESS=atomic keeps
-/// the per-point atomics).
-bool stress_by_reduction() {
-    static const bool reduce = [] {
-        const char* v = std::getenv("SIESTA_KOKKOS_DVH_STRESS");
-        return v == nullptr || std::string(v) != "atomic";
-    }();
-    return reduce;
-}
-
 template <int LC, bool Periodic, bool HasAdj, bool Forces>
 void launch_points(const DvhPointFunctor<LC, Periodic, HasAdj, Forces>& f, std::int64_t n_points) {
-    const auto policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::int64_t>>(0, n_points);
-    if constexpr (Forces) {
-        if (stress_by_reduction()) {
-            Kokkos::View<double[9], Kokkos::HostSpace> st("skk_dvh_st_red");
-            Kokkos::parallel_reduce(
-                "siesta_kokkos_dvh_device", policy,
-                StressReduce<DvhPointFunctor<LC, Periodic, HasAdj, Forces>>{f, 9}, st);
-            Kokkos::fence();
-            // st_out was zeroed before the launch; add the reduced virial.
-            auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), f.st_out);
-            for (int k = 0; k < 9; ++k) {
-                h(k) += st(k);
-            }
-            Kokkos::deep_copy(f.st_out, h);
-            return;
-        }
-    }
-    Kokkos::parallel_for("siesta_kokkos_dvh_device", policy, f);
+    Kokkos::parallel_for("siesta_kokkos_dvh_device",
+                         Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::int64_t>>(0, n_points),
+                         f);
 }
 
 /// Device bytes for the reciprocal-space W_G partial sums; the G vectors are tiled to stay within
 /// it (review T-9). Settable for tests (set_device_wg_scratch_bytes).
 std::atomic<std::size_t> g_wg_scratch_bytes{kDefaultDeviceWgScratchBytes};
-/// G per W_G job (review T-7): 1, 2, 4 or 6 (set_device_wg_group_width).
-std::atomic<int> g_wg_group_width{1};
+/// G per W_G job (review T-7): 1, 2, 4 or 6 (set_device_wg_group_width). 6 by default: H100,
+/// Si-64 DZP, W_G 0.75 s (1) -> 0.21 s (6) per 4 SCF iterations, energies within 1.5e-11 Ha.
+std::atomic<int> g_wg_group_width{kDefaultDeviceWgGroupWidth};
 
 using Clock = std::chrono::steady_clock;
 double lap(Clock::time_point& t) {
