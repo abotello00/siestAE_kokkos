@@ -390,6 +390,83 @@ TEST_CASE("Parallel overlap preparation and per-chunk prepare_kpoints are bitwis
     REQUIRE(nc.solve_dimension(4) == 2 * (basis.n_orb - static_cast<int>(n_core)));
 }
 
+TEST_CASE("Band-stage routes: k-parallel host factor and device generalized solve equal the base",
+          "[scf][eigensolver][device]") {
+    // Si-16 DZP (288 orbitals: threaded LAPACK, so set_parallel_k changes the schedule) at real
+    // and complex k. set_parallel_k factors and reduces the k-points concurrently (one LAPACK
+    // thread each; with device solves in host worker threads); set_device_factor keeps S(k) dense
+    // and solves with cuSOLVER sygvd/hegvd (CUDA builds; ignored elsewhere).
+    const double a = 10.2625;
+    Structure si;
+    si.pbc = {true, true, true};
+    si.cell = {2.0 * a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a};
+    const double frac[8][3] = {{0, 0, 0},       {0, .5, .5},     {.5, 0, .5},     {.5, .5, 0},
+                               {.25, .25, .25}, {.25, .75, .75}, {.75, .25, .75}, {.75, .75, .25}};
+    for (int c = 0; c < 2; ++c) {
+        for (const auto& f : frac) {
+            si.positions.push_back({(f[0] + c) * a, f[1] * a, f[2] * a});
+            si.species_indices.push_back(0);
+            si.atomic_numbers.push_back(14);
+        }
+    }
+    si.species_labels = {"Si"};
+    SCFConfig cfg;
+    cfg.xc_functional = XCFunctional::GgaPbe;
+    cfg.relativistic_mode = RelativisticMode::NonRelativistic;
+    AllElectronSpeciesGenerator gen(BasisGenOptions{BasisTier::DZP});
+    const SpeciesData sp_si = gen.generate_species("Si", 14, cfg);
+    const BasisData basis = gen.build_basis(si, {sp_si});
+    REQUIRE(basis.n_orb >= 256);
+    const SparsePattern pat = build_neighbor_pattern(si, basis);
+    TwoCenterEngine tc({sp_si});
+    const auto st_res = tc.evaluate(si, basis, pat, cfg);
+    const auto nnz = static_cast<std::size_t>(pat.nnz);
+    std::vector<double> h1 = st_res.kinetic;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h1[i] += 0.3 * st_res.overlap[i];
+    }
+    std::vector<double> h2 = h1;
+    for (std::size_t i = 0; i < nnz; ++i) {
+        h2.push_back(h1[i] + 0.02 * st_res.overlap[i]);
+    }
+    KPointGrid kg;
+    kg.k_frac = {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}, {0.17, 0.29, 0.41}, {0.25, -0.1, 0.33}};
+    kg.weights.assign(kg.k_frac.size(), 0.25);
+    const double n_el = 16.0 * 14.0;
+
+    const auto max_diff = [](const std::vector<double>& x, const std::vector<double>& y) {
+        REQUIRE(x.size() == y.size());
+        double d = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            d = std::max(d, std::abs(x[i] - y[i]));
+        }
+        return d;
+    };
+    for (const auto* h : {&h1, &h2}) {
+        const int nspin = h == &h1 ? 1 : 2;
+        LapackEigenSolver base;
+        base.set_backend(EigenBackend::Host);
+        base.prepare(si, basis, pat, st_res.overlap, kg);
+        const auto ev0 = base.eigenvalues(*h, nspin);
+        const auto sol0 = base.solve(*h, nspin, n_el, 300.0);
+        for (const auto& [par, dev] : {std::pair{true, false}, {false, true}, {true, true}}) {
+            LapackEigenSolver v;
+            v.set_backend(dev ? EigenBackend::Device : EigenBackend::Host);
+            v.set_parallel_k(par);
+            v.set_device_factor(dev);
+            v.prepare(si, basis, pat, st_res.overlap, kg);
+            REQUIRE(v.prepared_overlaps()[2].device_factor ==
+                    (dev && query_backend_info().has_cusolver));
+            REQUIRE(max_diff(v.eigenvalues(*h, nspin), ev0) <= 1.0e-9);
+            const auto sol = v.solve(*h, nspin, n_el, 300.0);
+            REQUIRE(max_diff(sol.eigenvalues, sol0.eigenvalues) <= 1.0e-9);
+            REQUIRE(max_diff(sol.dm_sparse, sol0.dm_sparse) <= 1.0e-8);
+            REQUIRE(max_diff(sol.edm_sparse, sol0.edm_sparse) <= 1.0e-8);
+            REQUIRE(std::abs(sol.fermi_energy_ha - sol0.fermi_energy_ha) <= 1.0e-9);
+        }
+    }
+}
+
 TEST_CASE("Energy-only SCF without derivatives or E is unchanged (S-6)", "[scf][driver]") {
     // Without forces the driver skips the two-centre derivatives and, with keep_edm off, the
     // energy-density matrix; the SCF trajectory must not change.

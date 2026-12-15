@@ -8,6 +8,7 @@
  */
 
 #include "dense_eigen_device.hpp"
+#include "siesta_kokkos/scf/eigensolver.hpp"
 
 #include <Kokkos_Core.hpp>
 
@@ -36,6 +37,7 @@ cusolverDnHandle_t g_handle = nullptr;
 // Device buffers reused across calls under g_mutex, grown to the largest problem seen and
 // released before Kokkos finalizes (review T-6: no allocation per (spin, k) solve).
 DevD g_a;
+DevD g_b;
 DevD g_w;
 DevD g_work;
 DevI g_info;
@@ -53,6 +55,7 @@ cusolverDnHandle_t handle() {
         check(cusolverDnCreate(&g_handle), "handle creation");
         Kokkos::push_finalize_hook([] {
             g_a = DevD();
+            g_b = DevD();
             g_w = DevD();
             g_work = DevD();
             g_info = DevI();
@@ -167,6 +170,93 @@ void device_heevd(int n, std::complex<double>* a, double* w, bool vectors) {
     add_eigen_time(EigenStage::DeviceD2H, lap(t));
 }
 
+namespace {
+
+/// cuSOLVER generalized solve: \p upload_a / \p upload_b fill g_a / g_b, \p call runs sygvd/hegvd
+/// with lwork, \p doubles_per_elem is 1 (real) or 2 (complex).
+template <class Query, class Call>
+void generalized(int n, std::size_t doubles_per_elem, double* a, const double* b, double* w,
+                 bool vectors, const Query& query, const Call& call, const char* what) {
+    const std::lock_guard<std::mutex> lock(g_mutex);
+    const auto nn = doubles_per_elem * static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
+    const auto nu = static_cast<std::size_t>(n);
+    auto t = Clock::now();
+    cusolverDnHandle_t h = handle();
+    ensure(g_a, "skk_eig_a", nn);
+    ensure(g_b, "skk_eig_b", nn);
+    ensure(g_w, "skk_eig_w", nu);
+    if (g_info.extent(0) == 0) {
+        g_info = DevI("skk_eig_info", 1);
+    }
+    const auto mode = vectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
+    int lwork = 0;
+    check(query(h, mode, &lwork), "generalized workspace query");
+    ensure(g_work, "skk_eig_work",
+           doubles_per_elem * static_cast<std::size_t>(lwork > 0 ? lwork : 1));
+    add_eigen_time(EigenStage::DeviceAlloc, lap(t));
+    const auto a_sub = Kokkos::subview(g_a, std::make_pair(std::size_t{0}, nn));
+    const auto b_sub = Kokkos::subview(g_b, std::make_pair(std::size_t{0}, nn));
+    Kokkos::deep_copy(a_sub, HostD(a, nn));
+    Kokkos::deep_copy(
+        b_sub,
+        Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>(
+            b, nn));
+    add_eigen_time(EigenStage::DeviceH2D, lap(t));
+    check(call(h, mode, lwork), what);
+    const int info = info_value(g_info); // synchronizes
+    add_eigen_time(EigenStage::DeviceSolve, lap(t));
+    if (info > n) {
+        throw OverlapFactorError(std::string("cuSOLVER ") + what +
+                                 ": overlap S(k) not positive definite (leading minor " +
+                                 std::to_string(info - n) + ").");
+    }
+    if (info != 0) {
+        throw std::runtime_error(std::string("cuSOLVER ") + what + " failed (info " +
+                                 std::to_string(info) + ").");
+    }
+    if (vectors) {
+        Kokkos::deep_copy(HostD(a, nn), a_sub);
+    }
+    Kokkos::deep_copy(HostD(w, nu), Kokkos::subview(g_w, std::make_pair(std::size_t{0}, nu)));
+    add_eigen_time(EigenStage::DeviceD2H, lap(t));
+}
+
+} // namespace
+
+void device_sygvd(int n, double* a, const double* b, double* w, bool vectors) {
+    generalized(
+        n, 1, a, b, w, vectors,
+        [&](cusolverDnHandle_t h, cusolverEigMode_t mode, int* lwork) {
+            return cusolverDnDsygvd_bufferSize(h, CUSOLVER_EIG_TYPE_1, mode, CUBLAS_FILL_MODE_UPPER,
+                                               n, g_a.data(), n, g_b.data(), n, g_w.data(), lwork);
+        },
+        [&](cusolverDnHandle_t h, cusolverEigMode_t mode, int lwork) {
+            return cusolverDnDsygvd(h, CUSOLVER_EIG_TYPE_1, mode, CUBLAS_FILL_MODE_UPPER, n,
+                                    g_a.data(), n, g_b.data(), n, g_w.data(), g_work.data(), lwork,
+                                    g_info.data());
+        },
+        "Dsygvd");
+}
+
+void device_hegvd(int n, std::complex<double>* a, const std::complex<double>* b, double* w,
+                  bool vectors) {
+    const auto za = [] { return reinterpret_cast<cuDoubleComplex*>(g_a.data()); };
+    const auto zb = [] { return reinterpret_cast<cuDoubleComplex*>(g_b.data()); };
+    generalized(
+        n, 2, reinterpret_cast<double*>(a), reinterpret_cast<const double*>(b), w, vectors,
+        [&](cusolverDnHandle_t h, cusolverEigMode_t mode, int* lwork) {
+            return cusolverDnZhegvd_bufferSize(h, CUSOLVER_EIG_TYPE_1, mode, CUBLAS_FILL_MODE_UPPER,
+                                               n, za(), n, zb(), n, g_w.data(), lwork);
+        },
+        [&](cusolverDnHandle_t h, cusolverEigMode_t mode, int lwork) {
+            return cusolverDnZhegvd(h, CUSOLVER_EIG_TYPE_1, mode, CUBLAS_FILL_MODE_UPPER, n, za(),
+                                    n, zb(), n, g_w.data(),
+                                    reinterpret_cast<cuDoubleComplex*>(g_work.data()), lwork,
+                                    g_info.data());
+        },
+        "Zhegvd");
+}
+
 #else
 
 bool device_eigen_available() noexcept {
@@ -178,6 +268,14 @@ void device_syevd(int, double*, double*, bool) {
 }
 
 void device_heevd(int, std::complex<double>*, double*, bool) {
+    throw std::runtime_error("This build has no device eigensolver (CUDA with cuSOLVER).");
+}
+
+void device_sygvd(int, double*, const double*, double*, bool) {
+    throw std::runtime_error("This build has no device eigensolver (CUDA with cuSOLVER).");
+}
+
+void device_hegvd(int, std::complex<double>*, const std::complex<double>*, double*, bool) {
     throw std::runtime_error("This build has no device eigensolver (CUDA with cuSOLVER).");
 }
 

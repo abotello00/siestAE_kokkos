@@ -702,9 +702,22 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
 
     siesta_kokkos::scf::LapackEigenSolver solver;
     solver.set_backend(config.eigen_backend); // S-4: the SCF's eigensolver backend, not Auto
+    // Band-stage route (comparison of the host and device generalized solves): "base", "cpu"
+    // (k-parallel host factor and reduction overlapping the device solves), "gpu" (cuSOLVER
+    // sygvd/hegvd per k-point, collinear only), "both".
+    std::string route = "base";
+    if (const char* r = std::getenv("SIESTA_KOKKOS_BAND_ROUTE"); r != nullptr && *r) {
+        route = r;
+    }
+    if (route != "base" && route != "cpu" && route != "gpu" && route != "both") {
+        throw std::invalid_argument("SIESTA_KOKKOS_BAND_ROUTE must be base, cpu, gpu or both.");
+    }
+    solver.set_parallel_k(route == "cpu" || route == "both");
+    solver.set_device_factor(!is_nc && (route == "gpu" || route == "both"));
     const auto eig_t0 = siesta_kokkos::scf::eigen_stage_times();
     const auto t_bands = std::chrono::steady_clock::now();
     double prepare_s = 0.0;
+    int host_fallbacks = 0;
     // Per chunk the values come [block][k][state]; gather them into [block][k][state] overall.
     std::vector<std::vector<double>> per_blk(n_blk);
     std::size_t n_states = 0;
@@ -721,7 +734,19 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
             solver.prepare_kpoints(kg); // same geometry, pattern and overlap (T-4)
         }
         prepare_s += seconds_since(t_prep);
-        const std::vector<double> ev = solver.eigenvalues(res.h_out, config.nspin);
+        std::vector<double> ev;
+        try {
+            ev = solver.eigenvalues(res.h_out, config.nspin);
+        } catch (const siesta_kokkos::scf::OverlapFactorError& e) {
+            // S(k) not positive definite on the device: this and later chunks on the host
+            // (Cholesky with the Lowdin fallback).
+            std::cerr << "siesta_kokkos: warning: " << e.what()
+                      << "; band k-points solved with the host overlap factor\n";
+            ++host_fallbacks;
+            solver.set_device_factor(false);
+            solver.prepare_kpoints(kg);
+            ev = solver.eigenvalues(res.h_out, config.nspin);
+        }
         n_states = ev.size() / (n_blk * (k1 - k0));
         const std::size_t per = (k1 - k0) * n_states;
         for (std::size_t b = 0; b < n_blk; ++b) {
@@ -746,7 +771,11 @@ json compute_band_eigenvalues(const siesta_kokkos::scf::SCFRunResult& res,
                         {"device_alloc", eig_t1.device_alloc_s - eig_t0.device_alloc_s},
                         {"device_h2d", eig_t1.device_h2d_s - eig_t0.device_h2d_s},
                         {"device_solve", eig_t1.device_solve_s - eig_t0.device_solve_s},
-                        {"device_d2h", eig_t1.device_d2h_s - eig_t0.device_d2h_s}};
+                        {"device_d2h", eig_t1.device_d2h_s - eig_t0.device_d2h_s},
+                        {"assemble", eig_t1.assemble_s - eig_t0.assemble_s},
+                        {"reduce", eig_t1.reduce_s - eig_t0.reduce_s}};
+    bands["route"] = route;
+    bands["device_factor_host_fallbacks"] = host_fallbacks;
     return bands;
 }
 

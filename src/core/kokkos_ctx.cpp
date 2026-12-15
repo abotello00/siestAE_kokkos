@@ -92,7 +92,7 @@ ScopedBlasThreads::ScopedBlasThreads(int n_threads) noexcept {
 #if defined(KOKKOS_ENABLE_OPENMP)
     in_parallel = (omp_in_parallel() != 0);
 #endif
-    if (n_threads > 1 && !in_parallel) {
+    if (n_threads >= 1 && !in_parallel) {
         previous_ = openblas_get_num_threads();
         if (previous_ != n_threads) {
             openblas_set_num_threads(n_threads);

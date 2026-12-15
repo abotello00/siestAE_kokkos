@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 /// @cond
@@ -133,6 +134,28 @@ void lapack_zheevd(int n, std::complex<double>* a_col, std::vector<double>& eval
         throw std::runtime_error("LAPACK zheevd diagonalization failed.");
     }
 }
+
+/// Adds the time from construction to stop() (or destruction) to \p stage.
+class StageTimer {
+public:
+    explicit StageTimer(detail::EigenStage stage) : stage_(stage) {}
+    StageTimer(const StageTimer&) = delete;
+    StageTimer& operator=(const StageTimer&) = delete;
+    ~StageTimer() { stop(); }
+    void stop() {
+        if (running_) {
+            running_ = false;
+            detail::add_eigen_time(
+                stage_,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count());
+        }
+    }
+
+private:
+    detail::EigenStage stage_;
+    std::chrono::steady_clock::time_point t0_ = std::chrono::steady_clock::now();
+    bool running_ = true;
+};
 
 /// Adds the time since construction to the Dense eigen stage (T-6).
 struct DenseTimer {
@@ -801,11 +824,24 @@ void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
     is_prepared_ = false;
     tr_folded_ = kgrid.time_reversal_folded;
     const int n = basis_.n_orb;
+    const auto t_prepare = std::chrono::steady_clock::now();
     const int lapack_threads = lapack_threads_for(n);
-    const core::ScopedBlasThreads blas_threads(lapack_threads);
     const std::size_t nk = kgrid.k_frac.size();
-    prepared_.resize(nk);
     const bool frozen = !core_idx_.empty();
+    // Device-factor mode: S(k) kept dense for cuSOLVER sygvd/hegvd at every solve.
+    const bool device_fac = device_factor_ && !frozen && !force_lowdin_ &&
+                            detail::device_eigen_available() && uses_device_eigen(n);
+    // k-points in parallel: always with single-threaded LAPACK (T-3); for larger n with
+    // set_parallel_k when there are at least as many k-points as LAPACK threads and the
+    // per-thread scratch (~2 complex n x n) fits 2 GiB; in device-factor mode (assembly only).
+    const auto nn_bytes = 16 * static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
+    const auto host_threads = static_cast<std::size_t>(core::HostExecSpace::concurrency());
+    const bool k_parallel =
+        nk > 1 && (lapack_threads == 1 || device_fac ||
+                   (parallel_k_ && nk >= static_cast<std::size_t>(lapack_threads) &&
+                    host_threads * 2 * nn_bytes <= (std::size_t{2} << 30)));
+    const core::ScopedBlasThreads blas_threads(k_parallel ? 1 : lapack_threads);
+    prepared_.resize(nk);
     // One k-point: Bloch overlap and its factor; writes only prepared_[ik] (T-3).
     const auto factor_k = [&](const std::size_t ik) {
         auto& pk = prepared_[ik];
@@ -820,6 +856,22 @@ void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
         pk.fc_z_real.clear();
         pk.fc_sinv_cplx.clear();
         pk.fc_z_cplx.clear();
+        pk.s_real.clear();
+        pk.s_cplx.clear();
+        pk.device_factor = device_fac;
+        pk.s_rcond = 1.0;
+
+        if (device_fac) {
+            pk.use_cholesky = true;
+            if (pk.is_real_k) {
+                assemble_bloch_real(n, pattern_, s_sparse_.data(), edge_shift_,
+                                    bloch_phases(pk.k_frac, shifts_), pk.s_real);
+            } else {
+                assemble_bloch_cplx(n, pattern_, s_sparse_.data(), edge_shift_,
+                                    bloch_phases(pk.k_frac, shifts_), pk.s_cplx);
+            }
+            return;
+        }
 
         if (frozen) {
             // Reduced valence overlap in the orthogonal complement of the frozen core (A7).
@@ -946,7 +998,7 @@ void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
     // Independent k-points in parallel when LAPACK runs single-threaded, as the (spin, k) solves
     // (R-E7); threaded LAPACK keeps them sequential. Scratch per k-point is a few n x n matrices
     // with n below kThreadedLapackMinDim. Errors are rethrown in k order after the loop.
-    if (nk > 1 && lapack_threads == 1) {
+    if (k_parallel) {
         std::vector<std::exception_ptr> errors(nk);
         Kokkos::parallel_for(
             "siesta_kokkos_prepare_k",
@@ -969,6 +1021,9 @@ void LapackEigenSolver::prepare_kpoints(const KPointGrid& kgrid) {
             factor_k(ik);
         }
     }
+    detail::add_eigen_time(
+        detail::EigenStage::Prepare,
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prepare).count());
     is_prepared_ = true;
 }
 
@@ -1018,7 +1073,6 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
     const bool frozen = !core_idx_.empty();
     // Frozen core: the dense eigenproblem is the valence one (T-5); dispatch on its dimension.
     const int solve_dim = solve_dimension(nspin);
-    const core::ScopedBlasThreads blas_threads(lapack_threads_for(solve_dim));
     const std::size_t nu = static_cast<std::size_t>(n);
     const std::size_t dimu = static_cast<std::size_t>(dim);
     const std::size_t nk = prepared_.size();
@@ -1046,8 +1100,52 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
     // another: device calls are not made from host parallel regions.
     const bool device_eig = uses_device_eigen(solve_dim);
     const std::size_t n_jobs = static_cast<std::size_t>(n_blk) * nk;
-    const bool parallel_jobs = n_jobs > 1 && lapack_threads_for(solve_dim) == 1 && !device_eig;
+    const int lapack_threads = lapack_threads_for(solve_dim);
+    if (is_nc && std::any_of(prepared_.begin(), prepared_.end(),
+                             [](const PreparedKOverlap& pk) { return pk.device_factor; })) {
+        throw std::logic_error("Device-factor mode covers collinear runs only.");
+    }
+    // set_parallel_k: per-thread scratch (~2 dim x dim complex) within 2 GiB.
+    const auto host_threads = static_cast<std::size_t>(core::HostExecSpace::concurrency());
+    const bool kpar_fits = parallel_k_ && host_threads * 32 * dimu * dimu <= (std::size_t{2} << 30);
+    // Host worker threads around serialized device solves (set_parallel_k): one host thread's
+    // assembly and reduction overlap another's GPU eigensolve. std::thread, not a Kokkos host
+    // region: the device calls fence Kokkos, which must not run inside a host parallel region.
+    const bool device_overlap = kpar_fits && device_eig && n_jobs > 1;
+    const bool parallel_jobs =
+        n_jobs > 1 && !device_eig &&
+        (lapack_threads == 1 || (kpar_fits && n_jobs >= static_cast<std::size_t>(lapack_threads)));
+    const core::ScopedBlasThreads blas_threads(parallel_jobs || device_overlap ? 1
+                                                                               : lapack_threads);
     const auto run_jobs = [&](const auto& job) {
+        if (device_overlap) {
+            std::vector<std::exception_ptr> errors(n_jobs);
+            std::atomic<std::size_t> next{0};
+            const auto worker = [&] {
+                for (std::size_t j = next++; j < n_jobs; j = next++) {
+                    try {
+                        job(j);
+                    } catch (...) {
+                        errors[j] = std::current_exception();
+                    }
+                }
+            };
+            std::vector<std::thread> pool;
+            const std::size_t n_workers = std::min(host_threads, n_jobs);
+            pool.reserve(n_workers);
+            for (std::size_t w = 0; w < n_workers; ++w) {
+                pool.emplace_back(worker);
+            }
+            for (auto& th : pool) {
+                th.join();
+            }
+            for (const auto& e : errors) {
+                if (e) {
+                    std::rethrow_exception(e);
+                }
+            }
+            return;
+        }
         if (!parallel_jobs) {
             for (std::size_t j = 0; j < n_jobs; ++j) {
                 job(j);
@@ -1277,8 +1375,25 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
 
             if (pk.is_real_k) {
                 std::vector<double> h_mat;
-                assemble_bloch_real(n, pattern_, hs_ptr, edge_shift_,
-                                    bloch_phases(pk.k_frac, shifts_), h_mat);
+                {
+                    const StageTimer timer(detail::EigenStage::Assemble);
+                    assemble_bloch_real(n, pattern_, hs_ptr, edge_shift_,
+                                        bloch_phases(pk.k_frac, shifts_), h_mat);
+                }
+                if (pk.device_factor) {
+                    // Generalized problem on the device; the vectors come S-orthonormal.
+                    {
+                        const DenseTimer timer;
+                        st.evals.assign(nu, 0.0);
+                        detail::device_sygvd(n, h_mat.data(), pk.s_real.data(), st.evals.data(),
+                                             vectors);
+                    }
+                    if (vectors) {
+                        st.c_real = std::move(h_mat);
+                    }
+                    return;
+                }
+                StageTimer reduce_timer(detail::EigenStage::Reduce);
                 if (pk.use_cholesky) {
                     dtrsm_("L", "L", "N", "N", &n, &n, &one, pk.chol_real.data(), &n, h_mat.data(),
                            &n);
@@ -1314,6 +1429,7 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
                         h_mat[j + i * n] = avg;
                     }
                 }
+                reduce_timer.stop();
                 dense_eig(n, h_mat.data(), st.evals, device_eig, vectors);
                 if (!vectors) {
                     return;
@@ -1336,8 +1452,24 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
                 }
             } else {
                 std::vector<std::complex<double>> h_mat;
-                assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
-                                    bloch_phases(pk.k_frac, shifts_), h_mat);
+                {
+                    const StageTimer timer(detail::EigenStage::Assemble);
+                    assemble_bloch_cplx(n, pattern_, hs_ptr, edge_shift_,
+                                        bloch_phases(pk.k_frac, shifts_), h_mat);
+                }
+                if (pk.device_factor) {
+                    {
+                        const DenseTimer timer;
+                        st.evals.assign(nu, 0.0);
+                        detail::device_hegvd(n, h_mat.data(), pk.s_cplx.data(), st.evals.data(),
+                                             vectors);
+                    }
+                    if (vectors) {
+                        st.c_cplx = std::move(h_mat);
+                    }
+                    return;
+                }
+                StageTimer reduce_timer(detail::EigenStage::Reduce);
                 if (pk.use_cholesky) {
                     ztrsm_("L", "L", "N", "N", &n, &n, z_one,
                            reinterpret_cast<const double*>(pk.chol_cplx.data()), &n,
@@ -1379,6 +1511,7 @@ LapackEigenSolver::diagonalize(const std::vector<double>& h_sparse, int nspin, b
                         }
                     }
                 }
+                reduce_timer.stop();
                 dense_eig(n, h_mat.data(), st.evals, device_eig, vectors);
                 if (!vectors) {
                     return;
@@ -1806,7 +1939,7 @@ EigenSolveResult LapackEigenSolver::solve(const std::vector<double>& h_sparse, i
 
 namespace {
 /// Process-wide stage clocks of the dense eigen-decompositions (T-6), in seconds.
-std::array<std::atomic<double>, 5> g_eigen_times{};
+std::array<std::atomic<double>, 8> g_eigen_times{};
 } // namespace
 
 void detail::add_eigen_time(detail::EigenStage stage, double seconds) noexcept {
@@ -1826,6 +1959,9 @@ EigenStageTimes eigen_stage_times() noexcept {
     t.device_h2d_s = get(detail::EigenStage::DeviceH2D);
     t.device_solve_s = get(detail::EigenStage::DeviceSolve);
     t.device_d2h_s = get(detail::EigenStage::DeviceD2H);
+    t.assemble_s = get(detail::EigenStage::Assemble);
+    t.reduce_s = get(detail::EigenStage::Reduce);
+    t.prepare_s = get(detail::EigenStage::Prepare);
     return t;
 }
 

@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <complex>
+#include <stdexcept>
 #include <vector>
 
 namespace siesta_kokkos::scf {
@@ -138,6 +139,14 @@ struct EigenSolveResult {
     std::vector<double> eigenvalues;
 };
 
+/// The overlap S(k) is not positive definite for a factorization on the device (device-factor
+/// mode, \c LapackEigenSolver::set_device_factor); callers may redo the k-points on the host,
+/// whose Lowdin fallback handles it.
+class OverlapFactorError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 /**
  * @brief Cached per-k-point overlap factorization for repeated SCF Hamiltonian solves.
  *
@@ -189,6 +198,14 @@ struct PreparedKOverlap {
     std::vector<std::complex<double>> fc_sinv_cplx;
     /// See \c fc_sinv_real.
     std::vector<std::complex<double>> fc_z_cplx;
+    /// Device-factor mode (\c LapackEigenSolver::set_device_factor): S(k) kept dense in
+    /// \c s_real / \c s_cplx and factored on the device at every solve; no host factor, and
+    /// \c s_rcond is not estimated (left at 1).
+    bool device_factor = false;
+    /// Dense S(k), column-major (device-factor mode, real k).
+    std::vector<double> s_real;
+    /// Dense S(k), column-major (device-factor mode, complex k).
+    std::vector<std::complex<double>> s_cplx;
 };
 
 /**
@@ -333,6 +350,21 @@ public:
     /// Cholesky of its reduced valence overlap.
     void set_force_lowdin(bool on) noexcept { force_lowdin_ = on; }
 
+    /// Device-factor mode (default false; next \c prepare_kpoints()): keep S(k) dense and solve
+    /// \f$H x = \varepsilon S x\f$ with cuSOLVER sygvd/hegvd per k-point (factorization, reduction
+    /// and eigensolver on the GPU) instead of a host Cholesky factor and host triangular solves.
+    /// Only for collinear runs without a frozen core on builds with cuSOLVER where the dense
+    /// problems go to the device; otherwise ignored. A non-positive-definite S(k) throws
+    /// \c OverlapFactorError (redo on the host). For GPU band stages.
+    void set_device_factor(bool on) noexcept { device_factor_ = on; }
+
+    /// k-parallel host work for large problems (default false): factor the k-points of
+    /// \c prepare_kpoints() concurrently with one LAPACK thread each when there are at least as
+    /// many k-points as the threaded LAPACK would use (scratch within 2 GiB), and with device
+    /// eigensolves run the per-(spin, k) host work (assembly, reduction) in host worker threads
+    /// while other k-points use the GPU (device calls serialized). For band stages.
+    void set_parallel_k(bool on) noexcept { parallel_k_ = on; }
+
     /// Smallest problem dimension diagonalised on the GPU under \c EigenBackend::Auto.
     static constexpr int kDeviceEigenMinDim = 1024;
 
@@ -384,7 +416,9 @@ private:
     bool force_lowdin_ = false;
     bool compute_edm_ = true;
     bool is_prepared_ = false;
-    bool has_system_ = false; ///< Geometry, pattern and overlap set by prepare() (T-4).
+    bool has_system_ = false;    ///< Geometry, pattern and overlap set by prepare() (T-4).
+    bool device_factor_ = false; ///< set_device_factor()
+    bool parallel_k_ = false;    ///< set_parallel_k()
     core::Structure structure_;
     core::BasisData basis_;
     core::SparsePattern pattern_;
@@ -413,6 +447,9 @@ struct EigenStageTimes {
     double device_h2d_s = 0.0;   ///< Matrix upload.
     double device_solve_s = 0.0; ///< cuSOLVER syevd/heevd to completion.
     double device_d2h_s = 0.0;   ///< Eigenvectors and eigenvalues download.
+    double assemble_s = 0.0;     ///< Dense Bloch H(k) (and S(k) in device-factor mode), collinear.
+    double reduce_s = 0.0;       ///< Host reduction L^-1 H L^-H (or Lowdin) and symmetrization.
+    double prepare_s = 0.0;      ///< Overlap preparation (prepare_kpoints), wall time.
 };
 
 /// Snapshot of the process-wide \c EigenStageTimes (differences of two snapshots time a stage).

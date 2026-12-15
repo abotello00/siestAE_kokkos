@@ -209,9 +209,11 @@ private:
  * there recovers threaded `?syevd`/`?trsm`/`?gemm` throughput.
  *
  * @par Algorithm
- * On construction, when OpenBLAS is linked (`SIESTA_KOKKOS_HAS_OPENBLAS`), `n_threads > 1`, and
+ * On construction, when OpenBLAS is linked (`SIESTA_KOKKOS_HAS_OPENBLAS`), `n_threads >= 1`, and
  * the caller is not inside an OpenMP parallel region, records `openblas_get_num_threads()` and
- * calls `openblas_set_num_threads(n_threads)`; the destructor restores the recorded value.
+ * calls `openblas_set_num_threads(n_threads)` (when different); the destructor restores the
+ * recorded value. `n_threads == 1` thus forces serial BLAS for k-parallel solves nested in a raised
+ * scope.
  * Otherwise it is a no-op.
  *
  * @param n_threads Requested OpenBLAS thread count (typically `HostExecSpace::concurrency()`).
@@ -226,8 +228,9 @@ private:
 class ScopedBlasThreads {
 public:
     /**
-     * @brief Temporarily raise the OpenBLAS thread count (see class documentation).
-     * @param n_threads Requested OpenBLAS thread count; values `<= 1` leave it unchanged.
+     * @brief Temporarily set the OpenBLAS thread count (see class documentation).
+     * @param n_threads Requested OpenBLAS thread count; `1` forces single-threaded BLAS inside an
+     * outer scope that raised it (k-parallel solves); values `<= 0` leave it unchanged.
      */
     explicit ScopedBlasThreads(int n_threads) noexcept;
 
