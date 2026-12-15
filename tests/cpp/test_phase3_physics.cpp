@@ -368,8 +368,8 @@ TEST_CASE(
             scf::SCFRunOptions opts;
             opts.kmesh = {2, 2, 2};
             opts.basis_options.tier = species::BasisTier::SZ;
-            // With the j-resolved core this SZ/intermediate/300 K metal stalled at dm ~1e-5 until the
-            // transverse XC field was regularised (OPEN_ISSUES A16).
+            // With the j-resolved core this SZ/intermediate/300 K metal stalled at dm ~1e-5 until
+            // the transverse XC field was regularised (OPEN_ISSUES A16).
             opts.compute_forces_stress = false;
             opts.e_tol_ha = 1.0e-7;
 

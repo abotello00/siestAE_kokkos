@@ -212,14 +212,14 @@ public:
      * @param pattern Validated symmetry-closed \c core::SparsePattern.
      * @param out_irred_blocks Optional pointer receiving count of irreducible shell-pair blocks.
      * @param out_total_blocks Optional pointer receiving total shell-pair block count.
+     * @param with_derivatives Also evaluate and unfold \f$\nabla S, \nabla T\f$ (default true);
+     *        false fills only \c overlap and \c kinetic, for runs without forces or stress (S-6).
      * @return Full \c integrals::TwoCenterDerivativeResult matching direct evaluation to machine
      * precision.
      *
      * @par Invariants
      * - \c *out_irred_blocks <= *out_total_blocks.
      * - Output matches direct \c tc_engine.evaluate_with_derivatives() identically up to rounding.
-     *
-     * Without \p with_derivatives only \c overlap and \c kinetic are filled (S-6).
      *
      * @par SIESTA/AE Mapping
      * Equivalent to \c evaluate_irreducible_two_center in \c jax_siesta.symmetry.engine.
