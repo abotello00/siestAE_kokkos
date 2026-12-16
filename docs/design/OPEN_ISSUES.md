@@ -230,10 +230,13 @@ Every cited location was read; the review's measurements were not repeated unles
 
 **Plan.** Phase A (reporting): T-1, T-2. Phase B (CPU): T-3 with thread scaling on Snellius genoa, T-4, T-5.
 Phase C (GPU, short H100/A100 jobs): T-6, T-8, T-9, then T-7 and T-10 as measured trials (kept only if they win).
-All done 2026-12-15 (genoa job 30601503, H100 job 30601847). Left open, from the measurements: the host side of
-the generalized eigenproblem in GPU band stages (T-6), species and two-centre reuse across lattice points
-(T-2, needs a multi-geometry engine mode), and the host force stages (orbital grid, SSF weights) and Becke
-grid in GPU runs (T-10).
+All done 2026-12-15 (genoa job 30601503, H100 job 30601847). The host side of the generalized eigenproblem
+(T-6) was then moved to the device-factor and k-parallel routes, default `both` (H100 jobs 30610260, 30633280).
+Left open, from the measurements: concurrent device solves in band stages (the remaining 1.5 s above the
+3.5 s cuSOLVER floor), species and two-centre reuse across lattice points (T-2, needs a multi-geometry engine
+mode), and the host force stages (orbital grid, SSF weights) and Becke grid in GPU runs (T-10).
+Full suites 2026-12-16 at 21abd89: genoa C++ OpenMP and Serial 193910 assertions each, Python 80 tests; H100
+CUDA C++ 193905 assertions (job 30647202); all pass. Live KG regenerated with these results (fresh).
 
 ## Plan
 
