@@ -28,6 +28,8 @@ Where to start
 
    * - :doc:`getting_started/index`
      - Build the engine, install the Python package, run a first calculation in five minutes.
+   * - :doc:`features/index`
+     - What it computes, with which physics, on which hardware, and how it is validated.
    * - :doc:`user_guide/index`
      - How to run calculations: the ``siesta-kokkos`` command and its input keywords, the Python interface,
        basis sets and relativity, performance, differences from SIESTA, troubleshooting.
@@ -73,8 +75,8 @@ What it can do
      - Multi-threaded CPU (OpenMP); CUDA, HIP and SYCL builds through Kokkos
 
 It does **not** read pseudopotentials or do molecular dynamics; see :doc:`user_guide/siesta_differences`. On
-GPUs it runs the exchange-correlation and Hartree kernels; the other grid operations and the eigensolver run on
-the host (:doc:`user_guide/performance`).
+GPUs it runs the exchange-correlation and Hartree kernels, the grid density and potential matrix and (CUDA) the
+eigensolver (:doc:`user_guide/performance`). The full list is under :doc:`features/index`.
 
 What all-electron costs, and when it is worth it
 ------------------------------------------------
@@ -115,6 +117,7 @@ the all-electron WIEN2k/FLEUR equations of state of 15 elemental crystals, DZP v
    :hidden:
 
    getting_started/index
+   features/index
    user_guide/index
    tutorials/index
    api/index

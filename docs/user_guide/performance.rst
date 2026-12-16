@@ -91,8 +91,9 @@ The engine builds for NVIDIA (``gpu-cuda``), AMD (``gpu-hip``) and Intel (``gpu-
 results as on the CPU. On the device run the exchange-correlation kernels, the **multipole Hartree point loops**
 (in the SCF and in the forces and stress: the potential of every atom at every grid point, the periodic Ewald
 sum and their derivatives) and the **grid density and potential matrix** (collinear spin, LDA/GGA, when the
-orbital values fit the grid cache, see Memory). The multipole projection and the radial Poisson solves
-(milliseconds), the Becke grid build, the partition-weight forces, the two-centre integrals and the eigensolver
+orbital values fit the grid cache, see Memory), and in CUDA builds the **dense eigensolver** (cuSOLVER, with
+the generalized problem of each k-point solved on the GPU, see below). The multipole projection and the radial
+Poisson solves (milliseconds), the Becke grid build, the partition-weight forces and the two-centre integrals
 stay on the host.
 
 ``SK.HartreeBackend`` (Python ``Settings(hartree_backend=...)``) and ``SK.GridBackend`` (``grid_backend``) choose
